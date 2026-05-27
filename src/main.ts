@@ -660,13 +660,7 @@ class SkyWaveApp {
 
         // Add stats
         const statsDiv = document.createElement('div')
-        statsDiv.style.cssText = `
-          margin-top: 1rem;
-          padding-top: 1rem;
-          border-top: 1px solid var(--color-border);
-          font-size: 0.85rem;
-          color: var(--color-text-secondary);
-        `
+        statsDiv.className = 'video-stats'
         const sizeMB = (this.convertedVideoBlob.size / (1024 * 1024)).toFixed(2)
         if (this.encodeStats) {
           const { frameCount, duration, frameGenMs, encodeMs } = this.encodeStats
@@ -690,24 +684,12 @@ class SkyWaveApp {
       } else {
         // Show "Generate video" button overlay
         const overlayDiv = document.createElement('div')
-        overlayDiv.style.cssText = `
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          min-height: 300px;
-          padding: 3rem 2rem;
-          background: var(--color-bg-secondary);
-          border: 2px dashed var(--color-border);
-          border-radius: 8px;
-          text-align: center;
-          gap: 1.5rem;
-        `
+        overlayDiv.className = 'preview-generate-overlay'
 
         const messageDiv = document.createElement('div')
-        messageDiv.style.cssText = 'font-size: 1rem; color: var(--color-text-secondary); line-height: 1.6;'
+        messageDiv.className = 'preview-generate-message'
         messageDiv.innerHTML = `
-          <div style="font-size: 2rem; margin-bottom: 0.5rem;">🎬</div>
+          <div class="preview-generate-icon">🎬</div>
           <div><strong>Video preview not generated</strong></div>
           <div style="margin-top: 0.5rem; font-size: 0.9rem; opacity: 0.8;">
             Click below to generate video from audio.
@@ -723,7 +705,7 @@ class SkyWaveApp {
         overlayDiv.appendChild(generateBtn)
 
         const hintDiv = document.createElement('div')
-        hintDiv.style.cssText = 'font-size: 0.85rem; color: var(--color-text-muted);'
+        hintDiv.className = 'preview-generate-hint'
         hintDiv.textContent = 'Generating may take 10-30 seconds depending on audio length'
         overlayDiv.appendChild(hintDiv)
 
