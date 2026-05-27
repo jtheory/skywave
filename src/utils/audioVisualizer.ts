@@ -12,7 +12,7 @@ export interface VisualizationOptions {
   waveformPlayedColor?: string;  // Played portion (defaults to darker version)
   playheadColor: string;  // Deprecated - keeping for compatibility
   fps: number;
-  style: 'bars' | 'line' | 'mirror';
+  style: 'bars' | 'line' | 'mirror' | 'physarum';
   barWidth?: number; // Target width for each bar in pixels
   barGap?: number;   // Gap between bars as percentage of bar width (0-1)
   backgroundImage?: File | Blob | null; // Optional background image
@@ -23,6 +23,13 @@ export interface VisualizationOptions {
   playAreaGlow?: boolean; // Use glow effect instead of playhead line
   playAreaWidth?: number; // Width of play area glow in pixels
   playAreaBrightness?: number; // Max brightness boost for glow (0-255)
+  // Physarum options
+  physarumOpacity?: number;     // Trail overlay opacity over background (0-1, default 0.65)
+  physarumColor?: string;       // Trail color (default '#ffffff')
+  physarumBeatColor?: string;   // Trail color on amplitude transients (default '#ffcc44')
+  physarumAgentCount?: number;  // Number of agents (default 1)
+  physarumSensorAngle?: number; // Sensor angle in degrees (default 45)
+  physarumStepSize?: number;    // Base pixels per sub-step (default 2.5)
 }
 
 // Use centralized video dimensions
@@ -121,6 +128,160 @@ async function loadBackgroundImage(imageFile: File | Blob): Promise<HTMLImageEle
   });
 }
 
+// --- Physarum types and simulation ---
+
+interface PhysarumAgent {
+  x: number;
+  y: number;
+  angle: number;
+}
+
+interface PhysarumState {
+  agents: PhysarumAgent[];
+  trailCanvas: HTMLCanvasElement;
+  trailCtx: CanvasRenderingContext2D;
+  prevAmplitude: number;
+}
+
+function initPhysarum(width: number, height: number, agentCount: number): PhysarumState {
+  const trailCanvas = document.createElement('canvas');
+  trailCanvas.width = width;
+  trailCanvas.height = height;
+  const trailCtx = trailCanvas.getContext('2d')!;
+  // Start transparent — only the trail dots will be composited over the background
+
+  const agents: PhysarumAgent[] = [];
+  for (let i = 0; i < agentCount; i++) {
+    agents.push({
+      x: width * 0.2 + Math.random() * width * 0.6,
+      y: height * 0.2 + Math.random() * height * 0.6,
+      angle: Math.random() * Math.PI * 2,
+    });
+  }
+
+  return { agents, trailCanvas, trailCtx, prevAmplitude: 0 };
+}
+
+// Returns trail strength (0-1) at a canvas position using the alpha channel.
+function sampleTrail(trailCtx: CanvasRenderingContext2D, x: number, y: number): number {
+  const px = Math.round(x);
+  const py = Math.round(y);
+  if (px < 0 || px >= trailCtx.canvas.width || py < 0 || py >= trailCtx.canvas.height) return 0;
+  return trailCtx.getImageData(px, py, 1, 1).data[3] / 255;
+}
+
+function stepPhysarum(state: PhysarumState, amplitude: number, opts: VisualizationOptions): void {
+  const { agents, trailCtx } = state;
+  const width = VIDEO_WIDTH;
+  const height = VIDEO_HEIGHT;
+
+  const sensorAngleDeg = opts.physarumSensorAngle ?? 45;
+  const sensorAngle = (sensorAngleDeg * Math.PI) / 180;
+  const sensorDist = 18;
+  const baseStep = opts.physarumStepSize ?? 2.5;
+  // Louder audio = faster movement
+  const stepSize = baseStep * (0.4 + amplitude * 1.6);
+  const subSteps = 10;
+
+  // Detect transient: amplitude spike vs previous frame
+  const isTransient = amplitude - state.prevAmplitude > 0.22;
+  state.prevAmplitude = amplitude;
+
+  const trailColor = opts.physarumColor ?? '#ffffff';
+  const beatColor = opts.physarumBeatColor ?? '#ffcc44';
+
+  // Decay: use destination-out so trails fade toward transparent (not toward black).
+  // This means the trail is a pure luminance layer over whatever background is below.
+  const decayAlpha = 0.025 + amplitude * 0.035;
+  trailCtx.globalCompositeOperation = 'destination-out';
+  trailCtx.globalAlpha = decayAlpha;
+  trailCtx.fillStyle = 'black';
+  trailCtx.fillRect(0, 0, width, height);
+  trailCtx.globalCompositeOperation = 'source-over';
+  trailCtx.globalAlpha = 1.0;
+
+  for (let s = 0; s < subSteps; s++) {
+    for (const agent of agents) {
+      // Sense trail density in three directions
+      const fwd  = sampleTrail(trailCtx, agent.x + Math.cos(agent.angle) * sensorDist, agent.y + Math.sin(agent.angle) * sensorDist);
+      const left = sampleTrail(trailCtx, agent.x + Math.cos(agent.angle - sensorAngle) * sensorDist, agent.y + Math.sin(agent.angle - sensorAngle) * sensorDist);
+      const right= sampleTrail(trailCtx, agent.x + Math.cos(agent.angle + sensorAngle) * sensorDist, agent.y + Math.sin(agent.angle + sensorAngle) * sensorDist);
+
+      // Steer toward the strongest trail signal
+      if (left > fwd && left > right) {
+        agent.angle -= sensorAngle * 0.5;
+      } else if (right > fwd && right > left) {
+        agent.angle += sensorAngle * 0.5;
+      } else if (Math.abs(left - right) < 0.01) {
+        // Tie: small random wobble to break symmetry
+        agent.angle += (Math.random() < 0.5 ? -1 : 1) * sensorAngle * 0.2;
+      }
+
+      // On a transient, make a sharper directional change for visual punctuation
+      if (isTransient && s === 0) {
+        agent.angle += (Math.random() < 0.5 ? -1 : 1) * Math.PI * 0.35;
+      }
+
+      // Steer back toward canvas interior when near the edge
+      const margin = 30;
+      const nearEdge = agent.x < margin || agent.x > width - margin || agent.y < margin || agent.y > height - margin;
+      if (nearEdge) {
+        const toCenter = Math.atan2(height / 2 - agent.y, width / 2 - agent.x);
+        const diff = toCenter - agent.angle;
+        agent.angle += Math.sin(diff) * 0.25;
+      }
+
+      // Move forward
+      agent.x += Math.cos(agent.angle) * stepSize;
+      agent.y += Math.sin(agent.angle) * stepSize;
+      agent.x = Math.max(0, Math.min(width - 1, agent.x));
+      agent.y = Math.max(0, Math.min(height - 1, agent.y));
+
+      // Deposit trail dot — bigger and brighter when louder
+      const dotRadius = 1.5 + amplitude * 3.5;
+      const depositAlpha = 0.55 + amplitude * 0.45;
+      trailCtx.globalAlpha = depositAlpha;
+      trailCtx.fillStyle = isTransient && s < 3 ? beatColor : trailColor;
+      trailCtx.beginPath();
+      trailCtx.arc(agent.x, agent.y, dotRadius, 0, Math.PI * 2);
+      trailCtx.fill();
+      trailCtx.globalAlpha = 1.0;
+    }
+  }
+}
+
+// --- Background drawing helper (shared by waveform and physarum paths) ---
+
+function drawBackground(
+  ctx: CanvasRenderingContext2D,
+  backgroundImg: HTMLImageElement | null | undefined,
+  options: VisualizationOptions
+): void {
+  const width = VIDEO_WIDTH;
+  const height = VIDEO_HEIGHT;
+
+  if (backgroundImg && options.backgroundImage) {
+    const imgAspect = backgroundImg.width / backgroundImg.height;
+    const canvasAspect = width / height;
+    let drawWidth, drawHeight, offsetX, offsetY;
+    if (imgAspect > canvasAspect) {
+      drawHeight = height;
+      drawWidth = height * imgAspect;
+      offsetX = (width - drawWidth) / 2;
+      offsetY = 0;
+    } else {
+      drawWidth = width;
+      drawHeight = width / imgAspect;
+      offsetX = 0;
+      offsetY = (height - drawHeight) / 2;
+    }
+    ctx.drawImage(backgroundImg, offsetX, offsetY, drawWidth, drawHeight);
+  } else {
+    ctx.fillStyle = options.backgroundColor;
+    ctx.fillRect(0, 0, width, height);
+  }
+}
+
 /**
  * Draw waveform on canvas
  */
@@ -131,41 +292,13 @@ async function drawWaveform(
   progress: number = 0,
   backgroundImg?: HTMLImageElement | null
 ) {
-  const { backgroundColor, waveformColor, playheadColor, style } = options;
+  const { waveformColor, playheadColor, style } = options;
   const width = VIDEO_WIDTH;
   const height = VIDEO_HEIGHT;
 
-  // Clear canvas and draw background
-  if (backgroundImg && options.backgroundImage) {
-    // Draw background image with cover fit
-    const imgAspect = backgroundImg.width / backgroundImg.height;
-    const canvasAspect = width / height;
-
-    let drawWidth, drawHeight, offsetX, offsetY;
-
-    if (imgAspect > canvasAspect) {
-      // Image is wider than canvas
-      drawHeight = height;
-      drawWidth = height * imgAspect;
-      offsetX = (width - drawWidth) / 2;
-      offsetY = 0;
-    } else {
-      // Image is taller than canvas
-      drawWidth = width;
-      drawHeight = width / imgAspect;
-      offsetX = 0;
-      offsetY = (height - drawHeight) / 2;
-    }
-
-    ctx.drawImage(backgroundImg, offsetX, offsetY, drawWidth, drawHeight);
-  } else {
-    // Use solid color background
-    ctx.fillStyle = backgroundColor;
-    ctx.fillRect(0, 0, width, height);
-  }
+  drawBackground(ctx, backgroundImg, options);
 
   // Note: Text overlay is now handled via html2canvas and composited separately
-  // This allows for markdown/HTML rendering
 
   // Calculate dimensions based on position setting
   let waveformY, waveformHeight;
@@ -485,6 +618,12 @@ export async function generateWaveformFrames(
   canvas.height = VIDEO_HEIGHT;
   const ctx = canvas.getContext('2d')!;
 
+  // Initialize physarum state outside the loop so the trail persists across frames
+  let physarumState: PhysarumState | null = null;
+  if (opts.style === 'physarum') {
+    physarumState = initPhysarum(VIDEO_WIDTH, VIDEO_HEIGHT, opts.physarumAgentCount ?? 1);
+  }
+
   // Calculate total frames needed
   const totalFrames = Math.ceil(duration * opts.fps);
   console.log(`Generating ${totalFrames} frames at ${opts.fps} fps...`);
@@ -496,8 +635,21 @@ export async function generateWaveformFrames(
     // Make sure last frame shows 100% progress
     const progress = frameIndex === totalFrames - 1 ? 1.0 : frameIndex / (totalFrames - 1);
 
-    // Draw frame
-    await drawWaveform(ctx, sampleData, opts, progress, backgroundImg);
+    if (physarumState) {
+      // Physarum: background → advance simulation → composite trail → text
+      drawBackground(ctx, backgroundImg, opts);
+
+      const sampleIndex = Math.min(Math.floor(progress * sampleData.length), sampleData.length - 1);
+      const amplitude = sampleData[sampleIndex];
+      stepPhysarum(physarumState, amplitude, opts);
+
+      const trailOpacity = opts.physarumOpacity ?? 0.65;
+      ctx.globalAlpha = trailOpacity;
+      ctx.drawImage(physarumState.trailCanvas, 0, 0);
+      ctx.globalAlpha = 1.0;
+    } else {
+      await drawWaveform(ctx, sampleData, opts, progress, backgroundImg);
+    }
 
     // Composite text overlay on top if present
     if (textOverlayCanvas) {

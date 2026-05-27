@@ -378,6 +378,34 @@ button:focus-visible {
   border-color: var(--color-border-hover);
 }
 
+.viz-style-selector {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.viz-style-btn {
+  padding: 0.3rem 0.8rem;
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+}
+
+.viz-style-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-text-primary);
+}
+
+.viz-style-btn.active {
+  background-color: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #fff;
+}
+
 .icon-button {
   background-color: transparent;
   color: var(--color-text-primary);

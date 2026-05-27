@@ -23,6 +23,7 @@ class SkyWaveApp {
   private convertedVideoBlob: Blob | null = null
   private backgroundImageData: string | null = null
   private encodeStats: { frameCount: number; duration: number; frameGenMs: number; encodeMs: number } | null = null
+  private vizStyle: 'bars' | 'line' | 'mirror' | 'physarum' = 'bars'
 
   constructor() {
     // Initialize theme service first to apply theme early
@@ -152,7 +153,13 @@ class SkyWaveApp {
                   <button type="button" id="remove-audio-button" class="secondary-button" style="display: none; flex: 0 0 auto;">Remove</button>
                 </div>
                 <div id="audio-viz-options" style="margin-top: 10px; padding: 10px; background: var(--color-bg-secondary); border-radius: 6px; display: none;">
-                  <span style="font-size: 0.9rem; opacity: 0.8;">🎵 Waveform visualization video will be generated in the preview</span>
+                  <div style="font-size: 0.85rem; opacity: 0.7; margin-bottom: 6px;">Visualization style</div>
+                  <div class="viz-style-selector">
+                    <button type="button" class="viz-style-btn active" data-style="bars">Bars</button>
+                    <button type="button" class="viz-style-btn" data-style="line">Line</button>
+                    <button type="button" class="viz-style-btn" data-style="mirror">Mirror</button>
+                    <button type="button" class="viz-style-btn" data-style="physarum">Physarum</button>
+                  </div>
                 </div>
                 <div id="audio-duration-warning" class="audio-duration-warning" style="display: none;"></div>
                 <small style="opacity: 0.7">MP3, M4A, or WAV. Will create a video with waveform visualization</small>
@@ -330,6 +337,18 @@ class SkyWaveApp {
       if (durationWarning) durationWarning.style.display = 'none'
       this.updatePreview()
       this.updatePostButtonState()
+    })
+
+    // Visualization style selector
+    document.querySelectorAll('.viz-style-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.viz-style-btn').forEach(b => b.classList.remove('active'))
+        btn.classList.add('active')
+        this.vizStyle = (btn as HTMLElement).dataset.style as typeof this.vizStyle
+        this.convertedVideoBlob = null
+        this.encodeStats = null
+        this.updatePreview()
+      })
     })
 
     // Post button
@@ -824,6 +843,7 @@ class SkyWaveApp {
         {
           backgroundImage: backgroundImageBlob,
           text: imageText || undefined,
+          style: this.vizStyle,
         },
         (current, total, stage) => {
           if (previewStatus) {
