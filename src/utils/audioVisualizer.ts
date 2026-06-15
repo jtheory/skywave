@@ -64,46 +64,87 @@ export async function analyzeAudio(
   barWidth: number = 4
 ): Promise<{
   sampleData: Float32Array;
+  bandData: Float32Array[]; // per-frame energy for each of PHYSARUM_BANDS bands
   duration: number;
   sampleRate: number;
 }> {
-  // Create audio context
   const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
-
-  // Read file as array buffer
   const arrayBuffer = await audioFile.arrayBuffer();
-
-  // Decode audio data
   const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-
-  // Get the raw PCM data from the first channel
   const rawData = audioBuffer.getChannelData(0);
 
-  // Downsample for visualization - adjust based on desired bar width
   const targetSamples = Math.floor(VIDEO_WIDTH / barWidth);
   const blockSize = Math.floor(rawData.length / targetSamples);
   const sampleData = new Float32Array(targetSamples);
+
+  // PHYSARUM_BANDS band-energy arrays, one value per frame
+  const NUM_BANDS = 8;
+  const bandData: Float32Array[] = Array.from({ length: NUM_BANDS }, () => new Float32Array(targetSamples));
+
+  const fftSize = 256;
+  const fftHalf = fftSize / 2;
+  // Band boundaries: log-spaced so bass gets more bins (perceptually even)
+  const bandBoundaries = Array.from({ length: NUM_BANDS + 1 }, (_, i) =>
+    Math.round(Math.pow(fftHalf, i / NUM_BANDS))
+  );
+
+  // Pre-compute twiddle factors once
+  const cosTable = new Float32Array(fftSize * fftHalf);
+  const sinTable = new Float32Array(fftSize * fftHalf);
+  for (let k = 0; k < fftHalf; k++) {
+    for (let n = 0; n < fftSize; n++) {
+      const angle = (2 * Math.PI * k * n) / fftSize;
+      cosTable[k * fftSize + n] = Math.cos(angle);
+      sinTable[k * fftSize + n] = Math.sin(angle);
+    }
+  }
+
+  const bandMaxes = new Float32Array(NUM_BANDS);
 
   for (let i = 0; i < targetSamples; i++) {
     const start = i * blockSize;
     const end = Math.min(start + blockSize, rawData.length);
 
-    // Get the peak value in this block (for better visualization)
     let maxValue = 0;
     for (let j = start; j < end; j++) {
       const absValue = Math.abs(rawData[j]);
-      if (absValue > maxValue) {
-        maxValue = absValue;
-      }
+      if (absValue > maxValue) maxValue = absValue;
     }
     sampleData[i] = maxValue;
+
+    const winStart = Math.max(0, start);
+    const winLen = Math.min(fftSize, rawData.length - winStart);
+
+    // DFT magnitudes per bin
+    const mags = new Float32Array(fftHalf);
+    for (let k = 1; k < fftHalf; k++) {
+      let re = 0, im = 0;
+      for (let n = 0; n < winLen; n++) {
+        re += rawData[winStart + n] * cosTable[k * fftSize + n];
+        im -= rawData[winStart + n] * sinTable[k * fftSize + n];
+      }
+      mags[k] = Math.sqrt(re * re + im * im);
+    }
+
+    // Sum mags into bands
+    for (let b = 0; b < NUM_BANDS; b++) {
+      let sum = 0;
+      const lo = bandBoundaries[b], hi = bandBoundaries[b + 1];
+      for (let k = lo; k < hi; k++) sum += mags[k];
+      const energy = hi > lo ? sum / (hi - lo) : 0;
+      bandData[b][i] = energy;
+      if (energy > bandMaxes[b]) bandMaxes[b] = energy;
+    }
   }
 
-  // Normalize the data
+  // Normalize amplitude and band energies independently
   const maxSample = Math.max(...sampleData);
   if (maxSample > 0) {
-    for (let i = 0; i < sampleData.length; i++) {
-      sampleData[i] = sampleData[i] / maxSample;
+    for (let i = 0; i < targetSamples; i++) sampleData[i] /= maxSample;
+  }
+  for (let b = 0; b < NUM_BANDS; b++) {
+    if (bandMaxes[b] > 0) {
+      for (let i = 0; i < targetSamples; i++) bandData[b][i] /= bandMaxes[b];
     }
   }
 
@@ -111,6 +152,7 @@ export async function analyzeAudio(
 
   return {
     sampleData,
+    bandData,
     duration: audioBuffer.duration,
     sampleRate: audioBuffer.sampleRate
   };
@@ -130,24 +172,28 @@ async function loadBackgroundImage(imageFile: File | Blob): Promise<HTMLImageEle
 
 // --- Physarum types and simulation ---
 
+// Number of frequency bands agents are distributed across
+const PHYSARUM_BANDS = 8;
+
 interface PhysarumAgent {
   x: number;
   y: number;
   angle: number;
+  band: number;       // 0 = bass, PHYSARUM_BANDS-1 = treble
+  prevEnergy: number; // for per-agent transient detection
 }
 
 interface PhysarumState {
   agents: PhysarumAgent[];
   trailCanvas: HTMLCanvasElement;
   trailCtx: CanvasRenderingContext2D;
-  prevAmplitude: number;
 }
 
 function initPhysarum(width: number, height: number, agentCount: number): PhysarumState {
   const trailCanvas = document.createElement('canvas');
   trailCanvas.width = width;
   trailCanvas.height = height;
-  const trailCtx = trailCanvas.getContext('2d')!;
+  const trailCtx = trailCanvas.getContext('2d', { willReadFrequently: true })!;
   // Start transparent — only the trail dots will be composited over the background
 
   const agents: PhysarumAgent[] = [];
@@ -156,10 +202,12 @@ function initPhysarum(width: number, height: number, agentCount: number): Physar
       x: width * 0.2 + Math.random() * width * 0.6,
       y: height * 0.2 + Math.random() * height * 0.6,
       angle: Math.random() * Math.PI * 2,
+      band: i % PHYSARUM_BANDS,
+      prevEnergy: 0,
     });
   }
 
-  return { agents, trailCanvas, trailCtx, prevAmplitude: 0 };
+  return { agents, trailCanvas, trailCtx };
 }
 
 // Returns trail strength (0-1) at a canvas position using the alpha channel.
@@ -170,7 +218,12 @@ function sampleTrail(trailCtx: CanvasRenderingContext2D, x: number, y: number): 
   return trailCtx.getImageData(px, py, 1, 1).data[3] / 255;
 }
 
-function stepPhysarum(state: PhysarumState, amplitude: number, opts: VisualizationOptions): void {
+// Hue for each band: bass (blue ~220°) through treble (magenta ~300°)
+function bandHue(band: number): number {
+  return 220 + (band / (PHYSARUM_BANDS - 1)) * 80;
+}
+
+function stepPhysarum(state: PhysarumState, bandEnergies: Float32Array, opts: VisualizationOptions): void {
   const { agents, trailCtx } = state;
   const width = VIDEO_WIDTH;
   const height = VIDEO_HEIGHT;
@@ -179,20 +232,11 @@ function stepPhysarum(state: PhysarumState, amplitude: number, opts: Visualizati
   const sensorAngle = (sensorAngleDeg * Math.PI) / 180;
   const sensorDist = 18;
   const baseStep = opts.physarumStepSize ?? 2.5;
-  // Louder audio = faster movement
-  const stepSize = baseStep * (0.4 + amplitude * 1.6);
   const subSteps = 10;
 
-  // Detect transient: amplitude spike vs previous frame
-  const isTransient = amplitude - state.prevAmplitude > 0.22;
-  state.prevAmplitude = amplitude;
-
-  const trailColor = opts.physarumColor ?? '#ffffff';
-  const beatColor = opts.physarumBeatColor ?? '#ffcc44';
-
-  // Decay: use destination-out so trails fade toward transparent (not toward black).
-  // This means the trail is a pure luminance layer over whatever background is below.
-  const decayAlpha = 0.025 + amplitude * 0.035;
+  // Global decay driven by mean energy across all bands
+  const meanEnergy = bandEnergies.reduce((a, b) => a + b, 0) / bandEnergies.length;
+  const decayAlpha = 0.025 + meanEnergy * 0.035;
   trailCtx.globalCompositeOperation = 'destination-out';
   trailCtx.globalAlpha = decayAlpha;
   trailCtx.fillStyle = 'black';
@@ -202,46 +246,48 @@ function stepPhysarum(state: PhysarumState, amplitude: number, opts: Visualizati
 
   for (let s = 0; s < subSteps; s++) {
     for (const agent of agents) {
-      // Sense trail density in three directions
-      const fwd  = sampleTrail(trailCtx, agent.x + Math.cos(agent.angle) * sensorDist, agent.y + Math.sin(agent.angle) * sensorDist);
-      const left = sampleTrail(trailCtx, agent.x + Math.cos(agent.angle - sensorAngle) * sensorDist, agent.y + Math.sin(agent.angle - sensorAngle) * sensorDist);
-      const right= sampleTrail(trailCtx, agent.x + Math.cos(agent.angle + sensorAngle) * sensorDist, agent.y + Math.sin(agent.angle + sensorAngle) * sensorDist);
+      const energy = bandEnergies[agent.band];
+      const isTransient = energy - agent.prevEnergy > 0.22;
+      if (s === 0) agent.prevEnergy = energy;
 
-      // Steer toward the strongest trail signal
+      const stepSize = baseStep * (0.4 + energy * 1.6);
+
+      const fwd   = sampleTrail(trailCtx, agent.x + Math.cos(agent.angle) * sensorDist, agent.y + Math.sin(agent.angle) * sensorDist);
+      const left  = sampleTrail(trailCtx, agent.x + Math.cos(agent.angle - sensorAngle) * sensorDist, agent.y + Math.sin(agent.angle - sensorAngle) * sensorDist);
+      const right = sampleTrail(trailCtx, agent.x + Math.cos(agent.angle + sensorAngle) * sensorDist, agent.y + Math.sin(agent.angle + sensorAngle) * sensorDist);
+
       if (left > fwd && left > right) {
         agent.angle -= sensorAngle * 0.5;
       } else if (right > fwd && right > left) {
         agent.angle += sensorAngle * 0.5;
       } else if (Math.abs(left - right) < 0.01) {
-        // Tie: small random wobble to break symmetry
         agent.angle += (Math.random() < 0.5 ? -1 : 1) * sensorAngle * 0.2;
       }
 
-      // On a transient, make a sharper directional change for visual punctuation
       if (isTransient && s === 0) {
         agent.angle += (Math.random() < 0.5 ? -1 : 1) * Math.PI * 0.35;
       }
 
-      // Steer back toward canvas interior when near the edge
       const margin = 30;
       const nearEdge = agent.x < margin || agent.x > width - margin || agent.y < margin || agent.y > height - margin;
       if (nearEdge) {
         const toCenter = Math.atan2(height / 2 - agent.y, width / 2 - agent.x);
-        const diff = toCenter - agent.angle;
-        agent.angle += Math.sin(diff) * 0.25;
+        agent.angle += Math.sin(toCenter - agent.angle) * 0.25;
       }
 
-      // Move forward
-      agent.x += Math.cos(agent.angle) * stepSize;
-      agent.y += Math.sin(agent.angle) * stepSize;
-      agent.x = Math.max(0, Math.min(width - 1, agent.x));
-      agent.y = Math.max(0, Math.min(height - 1, agent.y));
+      agent.x = Math.max(0, Math.min(width - 1, agent.x + Math.cos(agent.angle) * stepSize));
+      agent.y = Math.max(0, Math.min(height - 1, agent.y + Math.sin(agent.angle) * stepSize));
 
-      // Deposit trail dot — bigger and brighter when louder
-      const dotRadius = 1.5 + amplitude * 3.5;
-      const depositAlpha = 0.55 + amplitude * 0.45;
+      const hue = bandHue(agent.band);
+      const dotRadius = 1.5 + energy * 3.5;
+      const depositAlpha = 0.55 + energy * 0.45;
       trailCtx.globalAlpha = depositAlpha;
-      trailCtx.fillStyle = isTransient && s < 3 ? beatColor : trailColor;
+      // On transient: shift hue +50° (brighter flash in complementary color)
+      trailCtx.fillStyle = opts.physarumColor
+        ? opts.physarumColor
+        : isTransient && s < 3
+          ? `hsl(${(hue + 50) % 360}, 100%, 90%)`
+          : `hsl(${hue}, 90%, 75%)`;
       trailCtx.beginPath();
       trailCtx.arc(agent.x, agent.y, dotRadius, 0, Math.PI * 2);
       trailCtx.fill();
@@ -595,7 +641,7 @@ export async function generateWaveformFrames(
   const opts = { ...defaultOptions, ...options };
 
   console.log('Analyzing audio file...');
-  const { sampleData, duration } = await analyzeAudio(audioFile, opts.barWidth);
+  const { sampleData, bandData, duration } = await analyzeAudio(audioFile, opts.barWidth);
   console.log(`Audio duration: ${duration.toFixed(2)}s`);
 
   // Load background image if provided
@@ -621,7 +667,7 @@ export async function generateWaveformFrames(
   // Initialize physarum state outside the loop so the trail persists across frames
   let physarumState: PhysarumState | null = null;
   if (opts.style === 'physarum') {
-    physarumState = initPhysarum(VIDEO_WIDTH, VIDEO_HEIGHT, opts.physarumAgentCount ?? 1);
+    physarumState = initPhysarum(VIDEO_WIDTH, VIDEO_HEIGHT, opts.physarumAgentCount ?? 200);
   }
 
   // Calculate total frames needed
@@ -640,8 +686,8 @@ export async function generateWaveformFrames(
       drawBackground(ctx, backgroundImg, opts);
 
       const sampleIndex = Math.min(Math.floor(progress * sampleData.length), sampleData.length - 1);
-      const amplitude = sampleData[sampleIndex];
-      stepPhysarum(physarumState, amplitude, opts);
+      const bandEnergies = new Float32Array(bandData.map(b => b[sampleIndex]));
+      stepPhysarum(physarumState, bandEnergies, opts);
 
       const trailOpacity = opts.physarumOpacity ?? 0.65;
       ctx.globalAlpha = trailOpacity;
