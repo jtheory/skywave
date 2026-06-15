@@ -1,0 +1,1148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Audio Viz Dev Harness</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #111; color: #eee; font-family: monospace; display: flex; gap: 16px; padding: 16px; height: 100vh; overflow: hidden; }
+  #canvas-wrap { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; }
+  canvas#canvas { display: block; border: 1px solid #333; }
+  #controls { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; max-width: 520px; }
+  .group { background: #1a1a1a; border-radius: 6px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .group h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #888; margin-bottom: 2px; }
+  label { font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  label span.val { color: #aaa; min-width: 36px; text-align: right; }
+  input[type=range] { flex: 1; accent-color: #38bdf8; }
+  input[type=color] { width: 36px; height: 22px; border: none; background: none; cursor: pointer; }
+  input[type=file] { font-size: 11px; color: #aaa; }
+  select { background: #222; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font-family: monospace; font-size: 13px; }
+  button { background: #38bdf8; color: #000; border: none; border-radius: 4px; padding: 6px 12px; cursor: pointer; font-family: monospace; font-size: 12px; font-weight: bold; }
+  button.stop { background: #f43f5e; color: #fff; }
+  #status { font-size: 11px; color: #aaa; padding: 4px 0; word-break: break-all; }
+  #spectrum { width: 100%; height: 40px; background: #000; border-radius: 4px; }
+  /* HUD */
+  #hud { display: flex; gap: 8px; align-items: stretch; }
+  #beatLamp { width: 48px; border-radius: 4px; background: #222; display: flex; align-items: center; justify-content: center; font-size: 9px; color: #555; transition: background 60ms; }
+  .meter-wrap { flex: 1; background: #000; border-radius: 4px; padding: 4px 6px; display: flex; flex-direction: column; gap: 3px; justify-content: center; }
+  .meter { height: 8px; background: #181818; border-radius: 3px; overflow: hidden; }
+  .meter > i { display: block; height: 100%; width: 0%; }
+  .meter-label { font-size: 9px; color: #666; display: flex; justify-content: space-between; }
+  /* Tooltip */
+  .info { display: inline-flex; align-items: center; justify-content: center; min-width: 14px; width: 14px; height: 14px; border-radius: 50%; background: #333; color: #888; font-size: 9px; cursor: default; flex-shrink: 0; position: relative; align-self: center; }
+  .info:hover { background: #444; color: #ccc; }
+  .info:hover::after { content: attr(data-tip); position: absolute; left: 18px; top: 50%; transform: translateY(-50%); background: #222; border: 1px solid #444; color: #ccc; font-size: 11px; line-height: 1.4; padding: 6px 8px; border-radius: 4px; width: 240px; white-space: normal; z-index: 10; pointer-events: none; }
+</style>
+</head>
+<body>
+
+<div id="canvas-wrap">
+  <canvas id="canvas" width="360" height="640"></canvas>
+  <div id="hud">
+    <div id="beatLamp">BEAT</div>
+    <div class="meter-wrap">
+      <div class="meter-label"><span>bass (instant)</span><span id="bassVal">0.00</span></div>
+      <div class="meter"><i id="bassBar" style="background:#8b5cf6"></i></div>
+      <div class="meter-label"><span>mid (instant)</span><span id="midVal">0.00</span></div>
+      <div class="meter"><i id="midBar" style="background:#22d3ee"></i></div>
+      <div class="meter-label"><span>treble (instant)</span><span id="trebleVal">0.00</span></div>
+      <div class="meter"><i id="trebleBar" style="background:#e879f9"></i></div>
+      <div class="meter-label"><span>loudness (env)</span><span id="loudVal">0.00</span></div>
+      <div class="meter"><i id="loudBar" style="background:#38bdf8"></i></div>
+      <div class="meter-label"><span>intensity (slow)</span><span id="intensityVal">0.00</span></div>
+      <div class="meter"><i id="intensityBar" style="background:#0ea5e9"></i></div>
+      <div class="meter-label"><span>drop</span><span id="dropVal">0.00</span></div>
+      <div class="meter"><i id="dropBar" style="background:#f59e0b"></i></div>
+      <div class="meter-label"><span>flux / thresh</span><span id="fluxVal">0.00</span></div>
+      <div class="meter"><i id="fluxBar" style="background:#a3e635"></i></div>
+    </div>
+  </div>
+</div>
+
+<div id="controls">
+  <div class="group">
+    <h3>Audio</h3>
+    <label style="flex-direction:column;align-items:flex-start;gap:2px;">Audio file
+      <input type="file" id="audioFile" accept="audio/*">
+    </label>
+    <label style="flex-direction:column;align-items:flex-start;gap:2px;">Background image (optional)
+      <input type="file" id="bgImage" accept="image/*">
+    </label>
+    <div style="display:flex;gap:6px;">
+      <button id="playBtn">Play</button>
+      <button id="stopBtn" class="stop">Stop</button>
+    </div>
+    <div style="font-size:10px;color:#666;margin-top:4px;">Frequency spectrum (real-time)</div>
+    <canvas id="spectrum"></canvas>
+    <div id="status">Load an audio file to start</div>
+  </div>
+
+  <div class="group">
+    <h3>Model</h3>
+    <label>Visualization <select id="modelPicker"></select></label>
+    <label>Layer opacity <span class="info" data-tip="How strongly the model's layer is composited over the background each frame. Lower = background shows through more.">&#8505;</span> <span class="val" id="layerOpacityVal">0.85</span>
+      <input type="range" id="layerOpacity" min="0" max="1" step="0.01" value="0.85">
+    </label>
+    <label>BG color <span class="info" data-tip="Canvas background color, visible where the layer is transparent. Only applies when no background image is loaded.">&#8505;</span> <input type="color" id="bgColor" value="#000000"></label>
+  </div>
+
+  <div class="group">
+    <h3>Audio Features (shared across all models)</h3>
+    <label>Beat sensitivity <span class="info" data-tip="How many standard deviations above the rolling mean spectral flux must rise to fire a beat. Lower = more beats (sensitive), higher = only strong onsets. Watch the BEAT lamp and the flux/thresh meter.">&#8505;</span> <span class="val" id="beatSensitivityVal">1.5</span>
+      <input type="range" id="beatSensitivity" min="0.3" max="4" step="0.05" value="1.5">
+    </label>
+    <label>Beat min gap (ms) <span class="info" data-tip="Refractory period: minimum time between beats. Prevents one kick from firing several frames in a row. Raise if beats double-trigger.">&#8505;</span> <span class="val" id="beatMinGapVal">110</span>
+      <input type="range" id="beatMinGap" min="0" max="400" step="10" value="110">
+    </label>
+    <label>Noise floor <span class="info" data-tip="Band energy below this is clamped to zero. Suppresses low-level hum / DC offset so quiet passages stay quiet.">&#8505;</span> <span class="val" id="noiseFloorVal">0.04</span>
+      <input type="range" id="noiseFloor" min="0" max="0.4" step="0.01" value="0.04">
+    </label>
+    <label>Drop gain <span class="info" data-tip="How strongly a jump in section intensity (above its slow baseline) translates into the 'drop' burst signal. Higher = more dramatic bursts when a track drops.">&#8505;</span> <span class="val" id="dropGainVal">3.0</span>
+      <input type="range" id="dropGain" min="0.5" max="8" step="0.1" value="3.0">
+    </label>
+    <label>Beat decay (ms) <span class="info" data-tip="Release time of the beat envelope — how long the 'pop' pulse takes to fade after a beat. Drives the snap-and-settle feel in every model.">&#8505;</span> <span class="val" id="beatDecayVal">180</span>
+      <input type="range" id="beatDecay" min="40" max="600" step="10" value="180">
+    </label>
+    <label>Loudness attack (ms) <span class="info" data-tip="How fast the loudness envelope rises when sound gets louder. Lower = snappier onset response.">&#8505;</span> <span class="val" id="loudAttackVal">40</span>
+      <input type="range" id="loudAttack" min="5" max="300" step="5" value="40">
+    </label>
+    <label>Loudness release (ms) <span class="info" data-tip="How fast loudness falls when sound drops. THIS is the knob for short bass gaps: was 500ms (too slow to notice a half-second gap); lower it so the vis dips during brief silences.">&#8505;</span> <span class="val" id="loudReleaseVal">120</span>
+      <input type="range" id="loudRelease" min="20" max="800" step="10" value="120">
+    </label>
+  </div>
+
+  <div class="group" id="modelParams">
+    <h3 id="modelParamsTitle">Model parameters</h3>
+    <!-- generated -->
+  </div>
+
+  <div class="group">
+    <h3>Export</h3>
+    <button id="copyParams">Copy params as JS</button>
+    <pre id="paramsOut" style="font-size:10px;color:#aaa;white-space:pre-wrap;word-break:break-all;"></pre>
+  </div>
+</div>
+
+<script>
+/* ============================================================================
+ * AUDIO VIZ DEV HARNESS
+ *
+ * Sections:
+ *   1. Audio engine        — AudioContext / AnalyserNode / playback
+ *   2. Feature extractor    — builds the shared AudioFeatures bundle per frame
+ *   3. Models               — registry of pluggable visualization models
+ *   4. Param-panel builder   — auto-generates sliders from a model's schema
+ *   5. Render loop + HUD     — drives everything
+ *
+ * Design notes:
+ *   - All smoothing/decay/threshold constants are expressed PER SECOND and
+ *     converted to per-frame coefficients via dt. This keeps tuned values
+ *     portable to the production offline analyzer which runs at a different fps.
+ *   - The harness owns the canvas, background, and final composite. A model
+ *     only advances its own state and draws into ctx (optionally via its own
+ *     offscreen canvas). This keeps A/B comparisons apples-to-apples.
+ * ========================================================================== */
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const specCanvas = document.getElementById('spectrum');
+const specCtx = specCanvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const NUM_BANDS = 8;
+const TWO_PI = Math.PI * 2;
+
+function p(id) { return parseFloat(document.getElementById(id).value); }
+function v(id) { return document.getElementById(id).value; }
+
+function clamp(x, lo, hi) { return x < lo ? lo : x > hi ? hi : x; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+// Convert a per-second time constant (seconds to ~63% response) into a per-frame
+// smoothing coefficient given dt. coef in [0,1]; small dt or large tau => small coef.
+function coefForTau(tauSeconds, dt) {
+  if (tauSeconds <= 0) return 1;
+  return 1 - Math.exp(-dt / tauSeconds);
+}
+
+// Asymmetric one-pole envelope follower (fast attack, slow release by default).
+function follow(prev, x, attackCoef, releaseCoef) {
+  return x > prev ? lerp(prev, x, attackCoef) : lerp(prev, x, releaseCoef);
+}
+
+/* ---------------------------------------------------------------------------
+ * 1. AUDIO ENGINE
+ * ------------------------------------------------------------------------- */
+const Audio = {
+  ctx: null,
+  analyser: null,
+  source: null,
+  decodedBuffer: null,
+  bgImg: null,
+  running: false,
+  rafId: null,
+  freqData: null,       // Uint8Array, length = frequencyBinCount
+  sampleRate: 44100,    // set on load; used to map Hz band edges to bin indices
+
+  async loadFile(file) {
+    this.stop();
+    // Drop the previous track immediately so Play can't replay it while the
+    // new file is still decoding (decodeAudioData is async).
+    this.decodedBuffer = null;
+    if (this.ctx) { this.ctx.close(); this.ctx = null; }
+    this.ctx = new AudioContext();
+    this.analyser = this.ctx.createAnalyser();
+    // 2048 => 1024 bins, ~21 Hz/bin at 44.1kHz. Coarser FFTs (256) can't tell a
+    // bass note from a guitar note — the whole low end collapses into ~3 bins.
+    this.analyser.fftSize = 2048;
+    this.analyser.smoothingTimeConstant = 0.0; // we do our own smoothing in features
+    this.analyser.connect(this.ctx.destination);
+    this.freqData = new Uint8Array(this.analyser.frequencyBinCount);
+    this.sampleRate = this.ctx.sampleRate;
+    setStatus('Decoding ' + file.name + '…');
+    const buf = await file.arrayBuffer();
+    this.decodedBuffer = await this.ctx.decodeAudioData(buf);
+    setStatus('Ready — click Play');
+  },
+
+  loadBg(file) {
+    const img = new Image();
+    img.onload = () => { this.bgImg = img; };
+    img.src = URL.createObjectURL(file);
+  },
+
+  play() {
+    if (!this.decodedBuffer) { alert('Load an audio file first'); return; }
+    if (this.running) return;
+    this.source = this.ctx.createBufferSource(); // single-use; recreate each play
+    this.source.buffer = this.decodedBuffer;
+    this.source.loop = true;
+    this.source.connect(this.analyser);
+    this.source.start(0);
+    Features.reset();
+    activeModel.init(canvas, ctx, readParams(activeModel));
+    this.running = true;
+    lastTime = performance.now();
+    loop();
+  },
+
+  stop() {
+    this.running = false;
+    if (this.rafId) cancelAnimationFrame(this.rafId);
+    if (this.source) { try { this.source.stop(); } catch (e) {} this.source = null; }
+  },
+};
+
+/* ---------------------------------------------------------------------------
+ * 2. FEATURE EXTRACTOR — the shared AudioFeatures bundle
+ *
+ * Every model receives the same object each frame. Constants are per-second;
+ * dt converts them. Persistent state (prev spectrum, envelopes, rolling stats)
+ * lives on Features so models stay stateless w.r.t. audio analysis.
+ * ------------------------------------------------------------------------- */
+const Features = {
+  prevSpectrum: null,     // Float32Array of previous normalized bins
+  loudness: 0,
+  beatEnvelope: 0,
+  centroidSmooth: 0,
+  fluxMean: 0,            // rolling EMA of flux
+  fluxVar: 0,            // rolling EMA of (flux-mean)^2
+  intensity: 0,
+  intensitySlow: 0,
+  lastBeatTime: -1e9,
+  bandPrev: new Float32Array(NUM_BANDS),
+
+  // The bundle returned to models (reused object to avoid GC churn).
+  out: {
+    bands: new Float32Array(NUM_BANDS),
+    bandBeat: new Array(NUM_BANDS).fill(false),
+    bass: 0, mid: 0, treble: 0,
+    amplitude: 0, loudness: 0,
+    flux: 0, threshold: 0,
+    beat: false, beatStrength: 0, beatEnvelope: 0,
+    centroid: 0, complexity: 0,
+    intensity: 0, drop: 0,
+  },
+
+  reset() {
+    this.prevSpectrum = null;
+    this.loudness = 0; this.beatEnvelope = 0; this.centroidSmooth = 0;
+    this.fluxMean = 0; this.fluxVar = 0;
+    this.intensity = 0; this.intensitySlow = 0;
+    this.lastBeatTime = -1e9;
+    this.bandPrev.fill(0);
+  },
+
+  // Music-tuned band edges in Hz (9 edges => 8 bands): sub-bass, bass, low-mid,
+  // mid, high-mid, presence, brilliance, air. Anchored in Hz (not bin-index
+  // powers) so bass and guitar fundamentals land in DIFFERENT bands.
+  _bandBinBounds: null,
+  _boundsForN: 0,
+  _boundsForSR: 0,
+  // Returns [loBin, hiBin] for band b, recomputing the bin map if FFT size or
+  // sample rate changed. Hz -> bin: bin = Hz * fftSize / sampleRate = Hz*n*2/SR.
+  bandBounds(n, b) {
+    if (this._boundsForN !== n || this._boundsForSR !== Audio.sampleRate) {
+      const sr = Audio.sampleRate || 44100;
+      const edgesHz = [20, 60, 150, 400, 1000, 2500, 6000, 12000, 20000];
+      const nyquist = sr / 2;
+      this._bandBinBounds = edgesHz.map(hz => {
+        const bin = Math.round((Math.min(hz, nyquist) / nyquist) * n);
+        return Math.max(1, Math.min(n, bin)); // skip DC bin 0
+      });
+      this._boundsForN = n;
+      this._boundsForSR = Audio.sampleRate;
+    }
+    return [this._bandBinBounds[b], this._bandBinBounds[b + 1]];
+  },
+
+  compute(freqData, dt, now) {
+    const n = freqData.length;
+    const o = this.out;
+    const noiseFloor = p('noiseFloor');
+
+    // Build current normalized spectrum into a scratch array.
+    if (!this._cur || this._cur.length !== n) this._cur = new Float32Array(n);
+    const cur = this._cur;
+    let ampSum = 0, centroidNum = 0, centroidDen = 0;
+    for (let k = 0; k < n; k++) {
+      const x = freqData[k] / 255;
+      cur[k] = x;
+      ampSum += x;
+      centroidNum += k * x;
+      centroidDen += x;
+    }
+    o.amplitude = ampSum / n;
+
+    // Spectral flux (global) + per-band flux
+    let flux = 0;
+    const bandFlux = this._bandFlux || (this._bandFlux = new Float32Array(NUM_BANDS));
+    bandFlux.fill(0);
+    if (this.prevSpectrum) {
+      for (let k = 0; k < n; k++) {
+        const d = cur[k] - this.prevSpectrum[k];
+        if (d > 0) flux += d;
+      }
+      flux /= n;
+      for (let b = 0; b < NUM_BANDS; b++) {
+        const [lo, hi] = this.bandBounds(n, b);
+        let bf = 0;
+        for (let k = lo; k < hi; k++) {
+          const d = cur[k] - this.prevSpectrum[k];
+          if (d > 0) bf += d;
+        }
+        bandFlux[b] = hi > lo ? bf / (hi - lo) : 0;
+      }
+    }
+    o.flux = flux;
+
+    // Per-band energy (raw 0..1, noise-gated)
+    for (let b = 0; b < NUM_BANDS; b++) {
+      const [lo, hi] = this.bandBounds(n, b);
+      let sum = 0;
+      for (let k = lo; k < hi; k++) sum += cur[k];
+      let e = hi > lo ? sum / (hi - lo) : 0;
+      if (e < noiseFloor) e = 0;
+      o.bands[b] = e;
+    }
+    o.bass   = (o.bands[0] + o.bands[1]) / 2;
+    o.mid    = (o.bands[2] + o.bands[3] + o.bands[4]) / 3;
+    o.treble = (o.bands[5] + o.bands[6] + o.bands[7]) / 3;
+
+    // Spectral centroid (brightness / character), normalized 0..1
+    const centroid = centroidDen > 0 ? (centroidNum / centroidDen) / n : 0;
+    this.centroidSmooth = lerp(this.centroidSmooth, centroid, coefForTau(0.08, dt));
+    o.centroid = this.centroidSmooth;
+
+    // Complexity: spectral spread around the centroid (busier spectrum = higher)
+    let spread = 0;
+    if (centroidDen > 0) {
+      const cBin = centroid * n;
+      for (let k = 0; k < n; k++) {
+        const dk = (k - cBin);
+        spread += cur[k] * dk * dk;
+      }
+      spread = Math.sqrt(spread / centroidDen) / n; // ~0..1
+    }
+    o.complexity = clamp(spread * 2, 0, 1);
+
+    // Loudness envelope — attack/release now live sliders (ms). The release is
+    // the knob for short bass gaps: a long release (old 500ms) sails over a
+    // half-second silence; shorten it so the vis dips during brief gaps.
+    this.loudness = follow(this.loudness, o.amplitude,
+      coefForTau(p('loudAttack') / 1000, dt), coefForTau(p('loudRelease') / 1000, dt));
+    o.loudness = this.loudness;
+
+    // Adaptive-threshold beat detection on global flux.
+    // Rolling EMA mean + variance over ~0.7s.
+    const statCoef = coefForTau(0.7, dt);
+    const dm = flux - this.fluxMean;
+    this.fluxMean += statCoef * dm;
+    this.fluxVar = (1 - statCoef) * (this.fluxVar + statCoef * dm * dm);
+    const std = Math.sqrt(Math.max(this.fluxVar, 0));
+    const sensitivity = p('beatSensitivity');
+    const threshold = this.fluxMean + sensitivity * std;
+    o.threshold = threshold;
+
+    const minGapMs = p('beatMinGap');
+    let beat = false, beatStrength = 0;
+    if (flux > threshold && flux > 1e-4 && (now - this.lastBeatTime) > minGapMs) {
+      beat = true;
+      beatStrength = clamp((flux - threshold) / (threshold + 1e-4), 0, 1);
+      this.lastBeatTime = now;
+    }
+    o.beat = beat;
+    o.beatStrength = beatStrength;
+
+    // Per-band beats: simple adaptive-ish gate — band flux exceeds a fraction of
+    // the band's own running energy. Cheap and good enough for character routing.
+    for (let b = 0; b < NUM_BANDS; b++) {
+      const bb = bandFlux[b] > 0.012 && bandFlux[b] > o.bands[b] * 0.35;
+      o.bandBeat[b] = bb;
+    }
+
+    // Beat envelope: snap to beatStrength on a beat, otherwise decay.
+    const decayCoef = coefForTau(p('beatDecay') / 1000, dt);
+    if (beat) this.beatEnvelope = Math.max(this.beatEnvelope, beatStrength);
+    else this.beatEnvelope = lerp(this.beatEnvelope, 0, decayCoef);
+    o.beatEnvelope = this.beatEnvelope;
+
+    // Intensity (very slow section-scale energy) + drop (jump above slow baseline)
+    const energyNow = 0.6 * this.loudness + 0.4 * o.complexity;
+    this.intensity = lerp(this.intensity, energyNow, coefForTau(1.5, dt));
+    this.intensitySlow = lerp(this.intensitySlow, this.intensity, coefForTau(6.0, dt));
+    o.intensity = this.intensity;
+    o.drop = clamp((this.intensity - this.intensitySlow) * p('dropGain'), 0, 1);
+
+    // Save current spectrum for next-frame flux.
+    if (!this.prevSpectrum || this.prevSpectrum.length !== n) this.prevSpectrum = new Float32Array(n);
+    this.prevSpectrum.set(cur);
+
+    return o;
+  },
+};
+
+/* ---------------------------------------------------------------------------
+ * 3. MODELS
+ *
+ * Interface:
+ *   { name, params, init(canvas,ctx,params), step(frame,features,params,ctx), reset?(params) }
+ * Each model draws into its own offscreen layer; the harness composites it with
+ * the shared layer-opacity slider. Sizes are scaled by SC = W/360 so values
+ * transfer to higher production resolutions.
+ * ------------------------------------------------------------------------- */
+const SC = W / 360; // resolution scale factor
+
+function makeLayer() {
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  return { canvas: c, ctx: c.getContext('2d', { willReadFrequently: true }) };
+}
+
+// Hue for a band: bass(hueBass) -> treble(hueTreble), interpolated.
+function bandHue(band, hueBass, hueTreble) {
+  return hueBass + (band / (NUM_BANDS - 1)) * (hueTreble - hueBass);
+}
+
+/* ---- Curl-noise helper (shared by flow field) ---------------------------- */
+// Cheap value-noise with smooth interpolation, gradient gives a curl field.
+const Noise = (() => {
+  const perm = new Uint8Array(512);
+  const base = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) base[i] = i;
+  for (let i = 255; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; const t = base[i]; base[i] = base[j]; base[j] = t; }
+  for (let i = 0; i < 512; i++) perm[i] = base[i & 255];
+  function fade(t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+  function grad(h, x, y) { const g = h & 7; const u = g < 4 ? x : y; const w = g < 4 ? y : x; return ((g & 1) ? -u : u) + ((g & 2) ? -2 * w : 2 * w); }
+  function noise(x, y) {
+    const X = Math.floor(x) & 255, Y = Math.floor(y) & 255;
+    x -= Math.floor(x); y -= Math.floor(y);
+    const u = fade(x), w = fade(y);
+    const A = perm[X] + Y, B = perm[X + 1] + Y;
+    return lerp(
+      lerp(grad(perm[A], x, y), grad(perm[B], x - 1, y), u),
+      lerp(grad(perm[A + 1], x, y - 1), grad(perm[B + 1], x - 1, y - 1), u),
+      w
+    );
+  }
+  return { noise };
+})();
+
+/* ---- Model B: Flow-field / water particles ------------------------------- */
+const FlowField = {
+  name: 'Flow Field (water)',
+  params: {
+    particleCount: { type: 'range', min: 200, max: 8000, value: 3500, step: 100, label: 'Particles', tip: 'Number of advected particles. More = denser flow but heavier per frame. Drop raises the active fraction.', reinit: true },
+    fieldScale:    { type: 'range', min: 0.5, max: 6, value: 2.2, step: 0.1, label: 'Field scale', tip: 'Spatial frequency of the curl-noise field. Low = big sweeping currents; high = tight eddies.' },
+    baseSpeed:     { type: 'range', min: 0.2, max: 4, value: 1.2, step: 0.1, label: 'Base speed', tip: 'Baseline flow speed. Actual speed scales with loudness on top of this.' },
+    decay:         { type: 'range', min: 0.005, max: 0.2, value: 0.04, step: 0.005, label: 'Trail fade', tip: 'How fast trails fade each frame. Lower = long silky streaks; higher = short dabs.' },
+    rippleStrength:{ type: 'range', min: 0, max: 6, value: 2.5, step: 0.1, label: 'Beat ripple', tip: 'Outward shove injected into nearby particles on each beat — the visible "pop".' },
+    hueBass:       { type: 'range', min: 0, max: 360, value: 200, step: 1, label: 'Hue bass', tip: 'Color of slow/low-energy flow.' },
+    hueTreble:     { type: 'range', min: 0, max: 360, value: 300, step: 1, label: 'Hue treble', tip: 'Color shift toward bright/fast flow (driven by centroid + speed).' },
+  },
+  _layer: null,
+  _ps: null,        // particle state: x,y,vx,vy interleaved
+  _count: 0,
+  init(canvasEl, _ctx, params) {
+    this._layer = makeLayer();
+    this._count = Math.round(params.particleCount);
+    this._ps = new Float32Array(this._count * 4);
+    for (let i = 0; i < this._count; i++) {
+      this._ps[i * 4] = Math.random() * W;
+      this._ps[i * 4 + 1] = Math.random() * H;
+      this._ps[i * 4 + 2] = 0;
+      this._ps[i * 4 + 3] = 0;
+    }
+  },
+  step(frame, f, params, outCtx) {
+    const lc = this._layer.ctx;
+    const ps = this._ps;
+    // Fade trails (intensity makes louder passages breathe a touch faster)
+    lc.globalCompositeOperation = 'destination-out';
+    lc.globalAlpha = params.decay + f.intensity * 0.03;
+    lc.fillStyle = '#000';
+    lc.fillRect(0, 0, W, H);
+    lc.globalCompositeOperation = 'lighter';
+    lc.globalAlpha = 1;
+
+    const scale = params.fieldScale * 0.004 + f.treble * 0.004; // treble => finer eddies
+    const speed = (params.baseSpeed + f.loudness * 3.5) * SC;
+    const drift = frame * 0.0009 * (0.5 + f.intensity);          // slow field evolution
+    const swirl = 1 + f.bass * 1.5;                              // bass => bigger swirls
+    const activeFrac = 0.45 + f.drop * 0.55 + f.intensity * 0.2; // drop => more particles fly
+    const activeCount = Math.min(this._count, Math.round(this._count * Math.min(1, activeFrac)));
+
+    // Beat ripple origin (recomputed each beat, persists between)
+    if (f.beat) { this._rx = W * (0.3 + Math.random() * 0.4); this._ry = H * (0.3 + Math.random() * 0.4); this._rt = 1; }
+    const ripple = (this._rt = (this._rt || 0) * 0.9) * params.rippleStrength * f.beatStrength;
+
+    const hue = lerp(params.hueBass, params.hueTreble, clamp(f.centroid * 1.6 + f.loudness * 0.4, 0, 1));
+    lc.fillStyle = `hsl(${hue}, 90%, ${55 + f.beatEnvelope * 25}%)`;
+
+    for (let i = 0; i < activeCount; i++) {
+      const o = i * 4;
+      let x = ps[o], y = ps[o + 1], vx = ps[o + 2], vy = ps[o + 3];
+      // Curl of noise: perpendicular to gradient
+      const e = 1.5;
+      const n1 = Noise.noise(x * scale + drift, y * scale * swirl);
+      const nx = Noise.noise((x + e) * scale + drift, y * scale * swirl) - n1;
+      const ny = Noise.noise(x * scale + drift, (y + e) * scale * swirl) - n1;
+      let ax = ny, ay = -nx; // curl
+      // Beat ripple shove
+      if (ripple > 0.01) {
+        const dx = x - this._rx, dy = y - this._ry;
+        const d2 = dx * dx + dy * dy + 1;
+        const k = ripple * 4000 / d2;
+        ax += dx * k * 0.0006; ay += dy * k * 0.0006;
+      }
+      vx = vx * 0.82 + ax * speed;
+      vy = vy * 0.82 + ay * speed;
+      const px = x, py = y;
+      x += vx; y += vy;
+      // wrap
+      if (x < 0) x += W; else if (x >= W) x -= W;
+      if (y < 0) y += H; else if (y >= H) y -= H;
+      ps[o] = x; ps[o + 1] = y; ps[o + 2] = vx; ps[o + 3] = vy;
+      // draw segment (skip if wrapped to avoid streak across canvas)
+      if (Math.abs(x - px) < 40 && Math.abs(y - py) < 40) {
+        lc.beginPath();
+        lc.moveTo(px, py);
+        lc.lineTo(x, y);
+        lc.lineWidth = (0.6 + f.bass * 1.4) * SC;
+        lc.strokeStyle = lc.fillStyle;
+        lc.stroke();
+      }
+    }
+    lc.globalCompositeOperation = 'source-over';
+    outCtx.drawImage(this._layer.canvas, 0, 0);
+  },
+};
+
+/* ---- Model A: Physarum v2 ------------------------------------------------ */
+const Physarum = {
+  name: 'Physarum v2',
+  params: {
+    agentCount:   { type: 'range', min: 50, max: 1200, value: 400, step: 10, label: 'Count', tip: 'Agents, split evenly across 8 bands. Drop temporarily activates a larger fraction.', reinit: true },
+    stepSize:     { type: 'range', min: 0.5, max: 8, value: 2.5, step: 0.1, label: 'Step size', tip: 'Base move per sub-step. Scales with the agent\'s band energy and the beat envelope.' },
+    sensorAngle:  { type: 'range', min: 10, max: 120, value: 45, step: 1, label: 'Sensor angle', tip: 'Angle between the three feelers. Narrow = thin tight veins; wide = looser turns.' },
+    sensorDist:   { type: 'range', min: 4, max: 60, value: 18, step: 1, label: 'Sensor dist', tip: 'Base feeler distance. Bass shortens it (clumpy), treble lengthens it (fine veins).' },
+    subSteps:     { type: 'range', min: 1, max: 20, value: 8, step: 1, label: 'Sub-steps', tip: 'Mini-moves per frame. Higher = smoother, denser trails, more CPU.' },
+    decayBase:    { type: 'range', min: 0.005, max: 0.1, value: 0.025, step: 0.001, label: 'Trail decay', tip: 'Base fade per frame; loud passages fade a touch faster so trails breathe.' },
+    hueBass:      { type: 'range', min: 0, max: 360, value: 220, step: 1, label: 'Hue bass', tip: 'Hue for band 0 (lowest). Shifted live by spectral centroid.' },
+    hueTreble:    { type: 'range', min: 0, max: 360, value: 300, step: 1, label: 'Hue treble', tip: 'Hue for band 7 (highest).' },
+  },
+  _layer: null,
+  _agents: null,
+  _count: 0,
+  _alpha: null,  // cached alpha channel of the whole trail, refreshed once per frame
+  init(canvasEl, _ctx, params) {
+    this._layer = makeLayer();
+    this._count = Math.round(params.agentCount);
+    this._agents = [];
+    for (let i = 0; i < this._count; i++) {
+      this._agents.push({
+        x: W * 0.2 + Math.random() * W * 0.6,
+        y: H * 0.2 + Math.random() * H * 0.6,
+        angle: Math.random() * TWO_PI,
+        band: i % NUM_BANDS,
+      });
+    }
+  },
+  _sample(x, y) {
+    const px = Math.round(x), py = Math.round(y);
+    if (px < 0 || px >= W || py < 0 || py >= H) return 0;
+    return this._alpha[(py * W + px) * 4 + 3] / 255; // read cached buffer, not getImageData
+  },
+  step(frame, f, params, outCtx) {
+    const lc = this._layer.ctx;
+    const agents = this._agents;
+    const sensorAngle = params.sensorAngle * Math.PI / 180;
+    const baseSensorDist = params.sensorDist * SC;
+    const baseStep = params.stepSize * SC;
+    const subSteps = Math.round(params.subSteps);
+
+    // Trail decay (mean energy makes it breathe)
+    const meanE = (f.bass + f.mid + f.treble) / 3;
+    lc.globalCompositeOperation = 'destination-out';
+    lc.globalAlpha = params.decayBase + meanE * 0.035;
+    lc.fillStyle = '#000';
+    lc.fillRect(0, 0, W, H);
+    lc.globalCompositeOperation = 'source-over';
+    lc.globalAlpha = 1;
+
+    // Read the whole trail alpha ONCE per frame (perf fix vs per-sensor getImageData)
+    this._alpha = lc.getImageData(0, 0, W, H).data;
+
+    // Drop activates more agents
+    const activeCount = Math.min(this._count, Math.round(this._count * (0.5 + f.drop * 0.5 + 0.2)));
+    const margin = 30 * SC;
+
+    for (let s = 0; s < subSteps; s++) {
+      for (let i = 0; i < activeCount; i++) {
+        const agent = agents[i];
+        const energy = f.bands[agent.band];
+        // bass => shorter sensors (clumpy); treble => longer (fine veins)
+        const sensorDist = baseSensorDist * (agent.band < 3 ? (1 - f.bass * 0.4) : (1 + f.treble * 0.6));
+        const stepSize = baseStep * (0.4 + energy * 1.6) * (1 + f.beatEnvelope * 0.8);
+
+        const fwd   = this._sample(agent.x + Math.cos(agent.angle) * sensorDist, agent.y + Math.sin(agent.angle) * sensorDist);
+        const left  = this._sample(agent.x + Math.cos(agent.angle - sensorAngle) * sensorDist, agent.y + Math.sin(agent.angle - sensorAngle) * sensorDist);
+        const right = this._sample(agent.x + Math.cos(agent.angle + sensorAngle) * sensorDist, agent.y + Math.sin(agent.angle + sensorAngle) * sensorDist);
+
+        if (left > fwd && left > right) agent.angle -= sensorAngle * 0.5;
+        else if (right > fwd && right > left) agent.angle += sensorAngle * 0.5;
+        else if (Math.abs(left - right) < 0.01) agent.angle += (Math.random() < 0.5 ? -1 : 1) * sensorAngle * 0.2;
+
+        // Beat: sharp turn impulse on band onset or strong global beat
+        if (s === 0 && (f.bandBeat[agent.band] || f.beatStrength > 0.4)) {
+          agent.angle += (Math.random() < 0.5 ? -1 : 1) * Math.PI * 0.35;
+        }
+
+        const nearEdge = agent.x < margin || agent.x > W - margin || agent.y < margin || agent.y > H - margin;
+        if (nearEdge) {
+          const toCenter = Math.atan2(H / 2 - agent.y, W / 2 - agent.x);
+          agent.angle += Math.sin(toCenter - agent.angle) * 0.25;
+        }
+
+        agent.x = clamp(agent.x + Math.cos(agent.angle) * stepSize, 0, W - 1);
+        agent.y = clamp(agent.y + Math.sin(agent.angle) * stepSize, 0, H - 1);
+
+        const baseHue = bandHue(agent.band, params.hueBass, params.hueTreble);
+        const hue = (baseHue + f.centroid * 60) % 360;
+        const dotRadius = (1.2 + f.bass * 3.5 + energy * 2.5 + f.beatEnvelope * 1.5) * SC;
+        const flash = (f.bandBeat[agent.band] && s < 3);
+        lc.globalAlpha = 0.5 + energy * 0.45;
+        lc.fillStyle = flash ? `hsl(${(hue + 50) % 360}, 100%, 92%)` : `hsl(${hue}, 90%, ${72 + f.beatEnvelope * 18}%)`;
+        lc.beginPath();
+        lc.arc(agent.x, agent.y, dotRadius, 0, TWO_PI);
+        lc.fill();
+        lc.globalAlpha = 1;
+      }
+    }
+    outCtx.drawImage(this._layer.canvas, 0, 0);
+  },
+};
+
+/* ---- Model C: Metaballs / blobs ------------------------------------------ */
+const Metaballs = {
+  name: 'Metaballs (thwoom)',
+  params: {
+    blobCount:   { type: 'range', min: 3, max: 12, value: 7, step: 1, label: 'Blobs', tip: 'Number of soft blobs. Assigned across bass/mid bands; kept low because the field is summed per grid cell.', reinit: true },
+    gridScale:   { type: 'range', min: 4, max: 12, value: 7, step: 1, label: 'Grid coarseness', tip: 'Downscale factor for the scalar field. Higher = coarser/faster, gooier; lower = crisper/slower.', reinit: true },
+    baseRadius:  { type: 'range', min: 10, max: 60, value: 26, step: 1, label: 'Base radius', tip: 'Resting blob radius. Bass kicks pump it up with fast-attack/slow-release (the thwoom).' },
+    threshold:   { type: 'range', min: 0.6, max: 2.0, value: 1.0, step: 0.05, label: 'Iso threshold', tip: 'Field value at the blob edge. Lower = fatter merged blobs; higher = tighter separate ones.' },
+    trebleSpike: { type: 'range', min: 0, max: 1, value: 0.5, step: 0.05, label: 'Treble spike', tip: 'How much treble energy roughens the iso-threshold into a spiky fringe on otherwise round blobs.' },
+    hueBass:     { type: 'range', min: 0, max: 360, value: 260, step: 1, label: 'Hue bass', tip: 'Inner/low color.' },
+    hueTreble:   { type: 'range', min: 0, max: 360, value: 190, step: 1, label: 'Hue treble', tip: 'Outer/high color; centroid blends toward this.' },
+  },
+  _grid: null, _gw: 0, _gh: 0, _blobs: null, _img: null,
+  init(canvasEl, _ctx, params) {
+    const gs = Math.round(params.gridScale);
+    this._gw = Math.ceil(W / gs); this._gh = Math.ceil(H / gs); this._gs = gs;
+    this._img = ctx.createImageData(this._gw, this._gh);
+    this._blobs = [];
+    const n = Math.round(params.blobCount);
+    for (let i = 0; i < n; i++) {
+      this._blobs.push({
+        x: W * (0.2 + Math.random() * 0.6), y: H * (0.2 + Math.random() * 0.6),
+        vx: (Math.random() - 0.5) * 0.4 * SC, vy: (Math.random() - 0.5) * 0.4 * SC,
+        band: i % 5,         // bass/mid bands only
+        r: params.baseRadius * SC, rEnv: 0,
+      });
+    }
+  },
+  step(frame, f, params, outCtx) {
+    const gw = this._gw, gh = this._gh, gs = this._gs;
+    const blobs = this._blobs;
+    const baseR = params.baseRadius * SC;
+    // Update blobs: drift + radius envelope pumped by band energy / band beats
+    for (const b of blobs) {
+      const e = f.bands[b.band];
+      const target = baseR * (1 + e * 2.2 + f.drop * 1.5);
+      // fast attack on band beat, slow release
+      const atk = b.band <= 1 && f.bandBeat[b.band] ? 0.6 : 0.25;
+      b.rEnv = b.rEnv > target ? lerp(b.rEnv, target, 0.08) : lerp(b.rEnv, target, atk);
+      b.x += b.vx * (1 + f.loudness * 2); b.y += b.vy * (1 + f.loudness * 2);
+      if (b.x < baseR || b.x > W - baseR) b.vx *= -1;
+      if (b.y < baseR || b.y > H - baseR) b.vy *= -1;
+      b.x = clamp(b.x, baseR, W - baseR); b.y = clamp(b.y, baseR, H - baseR);
+    }
+    // Scalar field on downscaled grid
+    const data = this._img.data;
+    const iso = params.threshold;
+    const spike = params.trebleSpike * f.treble;
+    const hueBass = params.hueBass, hueTreble = params.hueTreble;
+    const hueMix = clamp(f.centroid * 1.5, 0, 1);
+    let di = 0;
+    for (let gy = 0; gy < gh; gy++) {
+      const py = gy * gs;
+      for (let gx = 0; gx < gw; gx++) {
+        const px = gx * gs;
+        let sum = 0;
+        for (let i = 0; i < blobs.length; i++) {
+          const b = blobs[i];
+          const dx = px - b.x, dy = py - b.y;
+          sum += (b.rEnv * b.rEnv) / (dx * dx + dy * dy + 1);
+        }
+        // treble adds a high-freq wobble to the edge
+        const edge = spike > 0 ? spike * 0.4 * Noise.noise(gx * 0.5, gy * 0.5 + frame * 0.05) : 0;
+        const val = sum + edge;
+        if (val > iso) {
+          const t = clamp((val - iso) / iso, 0, 1);
+          const hue = lerp(hueBass, hueTreble, hueMix) + t * 20;
+          const light = 40 + t * 45 + f.beatEnvelope * 15;
+          const [r, g, bl] = hslToRgb(((hue % 360) + 360) % 360 / 360, 0.85, clamp(light, 0, 100) / 100);
+          data[di] = r; data[di + 1] = g; data[di + 2] = bl; data[di + 3] = 255;
+        } else {
+          data[di + 3] = 0;
+        }
+        di += 4;
+      }
+    }
+    // Composite: draw small image scaled up with smoothing for the gooey look
+    if (!this._tmp) { this._tmp = document.createElement('canvas'); this._tmp.width = gw; this._tmp.height = gh; this._tmpCtx = this._tmp.getContext('2d'); }
+    this._tmpCtx.putImageData(this._img, 0, 0);
+    outCtx.imageSmoothingEnabled = true;
+    outCtx.drawImage(this._tmp, 0, 0, gw, gh, 0, 0, W, H);
+  },
+};
+
+/* ---- Model D: Radial spectrum-burst -------------------------------------- */
+const RadialBurst = {
+  name: 'Radial Burst',
+  params: {
+    innerRadius: { type: 'range', min: 10, max: 120, value: 40, step: 1, label: 'Inner radius', tip: 'Radius of the calm center; petals grow outward from here.' },
+    maxLength:   { type: 'range', min: 40, max: 260, value: 150, step: 5, label: 'Max length', tip: 'Maximum petal/spoke length at full band energy.' },
+    rotation:    { type: 'range', min: 0, max: 2, value: 0.4, step: 0.05, label: 'Rotation', tip: 'Base rotation speed; drop spins it faster.' },
+    fade:        { type: 'range', min: 0.05, max: 0.6, value: 0.25, step: 0.01, label: 'Trail fade', tip: 'How fast the previous frame fades — leaves motion-blur arcs.' },
+    hueBass:     { type: 'range', min: 0, max: 360, value: 280, step: 1, label: 'Hue bass', tip: 'Color of inner (bass) sectors.' },
+    hueTreble:   { type: 'range', min: 0, max: 360, value: 180, step: 1, label: 'Hue treble', tip: 'Color of outer (treble) spokes.' },
+  },
+  _layer: null, _rings: null, _angle: 0,
+  init() { this._layer = makeLayer(); this._rings = []; this._angle = 0; },
+  step(frame, f, params, outCtx) {
+    const lc = this._layer.ctx;
+    lc.globalCompositeOperation = 'destination-out';
+    lc.globalAlpha = params.fade;
+    lc.fillStyle = '#000';
+    lc.fillRect(0, 0, W, H);
+    lc.globalCompositeOperation = 'lighter';
+    lc.globalAlpha = 1;
+
+    const cx = W / 2, cy = H / 2;
+    this._angle += (params.rotation + f.drop * 2) * 0.02;
+    const inner = params.innerRadius * SC;
+    const maxLen = params.maxLength * SC * (1 + f.drop * 0.8);
+
+    // Spawn shockwave ring on global beat
+    if (f.beat) this._rings.push({ r: inner, life: 1, strength: f.beatStrength });
+    lc.lineWidth = 2 * SC;
+    for (let i = this._rings.length - 1; i >= 0; i--) {
+      const ring = this._rings[i];
+      ring.r += (6 + ring.strength * 10) * SC;
+      ring.life -= 0.04;
+      if (ring.life <= 0 || ring.r > Math.max(W, H)) { this._rings.splice(i, 1); continue; }
+      lc.strokeStyle = `hsla(${(params.hueTreble) % 360}, 90%, 70%, ${ring.life * 0.6})`;
+      lc.beginPath(); lc.arc(cx, cy, ring.r, 0, TWO_PI); lc.stroke();
+    }
+
+    // Petals/spokes per band
+    const sectors = NUM_BANDS;
+    for (let b = 0; b < sectors; b++) {
+      const e = f.bands[b];
+      const a0 = this._angle + (b / sectors) * TWO_PI;
+      const len = inner + e * maxLen;
+      const hue = lerp(params.hueBass, params.hueTreble, b / (sectors - 1));
+      const beatBoost = f.bandBeat[b] ? 1.6 : 1;
+      // bass (low b) = thick rounded petals; treble (high b) = thin spiky spokes
+      const isBass = b < 3;
+      const width = (isBass ? (10 + e * 22) : (2 + e * 4)) * SC * beatBoost;
+      const light = 50 + e * 35 + (f.bandBeat[b] ? 20 : 0);
+      lc.strokeStyle = `hsl(${((hue % 360) + 360) % 360}, 90%, ${clamp(light, 0, 95)}%)`;
+      lc.lineWidth = width;
+      lc.lineCap = isBass ? 'round' : 'butt';
+      const x1 = cx + Math.cos(a0) * inner, y1 = cy + Math.sin(a0) * inner;
+      const x2 = cx + Math.cos(a0) * len, y2 = cy + Math.sin(a0) * len;
+      lc.beginPath(); lc.moveTo(x1, y1); lc.lineTo(x2, y2); lc.stroke();
+    }
+    lc.globalCompositeOperation = 'source-over';
+    outCtx.drawImage(this._layer.canvas, 0, 0);
+  },
+};
+
+/* ---- Model E: Raindrops / sparks ----------------------------------------
+ * A field of drops drifting downward. Near-invisible when the music is quiet;
+ * as energy ramps up they sparkle, pulse, and shift color to the beat.
+ * Visibility is driven by INSTANT band energy (not the laggy full-spectrum
+ * loudness) so real quiet gaps actually go dark — the lesson from debugging.
+ * ------------------------------------------------------------------------- */
+const Raindrops = {
+  name: 'Raindrops (sparks)',
+  params: {
+    dropCount:   { type: 'range', min: 100, max: 2000, value: 700, step: 50, label: 'Drops', tip: 'Total drops in the field. A fraction are active depending on energy; the rest stay dark.', reinit: true },
+    fallSpeed:   { type: 'range', min: 0.3, max: 6, value: 1.6, step: 0.1, label: 'Fall speed', tip: 'Base downward drift. Rises with intensity so ramps feel like heavier rain.' },
+    quietFloor:  { type: 'range', min: 0, max: 0.25, value: 0.04, step: 0.01, label: 'Quiet glow', tip: 'How visible drops are at silence. 0 = fully invisible when quiet; raise for a faint constant shimmer.' },
+    sensitivity: { type: 'range', min: 0.5, max: 4, value: 1.8, step: 0.1, label: 'Energy gain', tip: 'How sharply brightness ramps with instant band energy. Higher = darker quiet passages, brighter loud ones.' },
+    sparkle:     { type: 'range', min: 0, max: 1, value: 0.6, step: 0.05, label: 'Beat sparkle', tip: 'How much beats make drops flare in size and brightness — the pulse-to-the-beat.' },
+    twinkle:     { type: 'range', min: 0, max: 1, value: 0.5, step: 0.05, label: 'Twinkle', tip: 'Per-drop random shimmer independent of beats, for a living rain texture.' },
+    dropSize:    { type: 'range', min: 0.5, max: 4, value: 1.4, step: 0.1, label: 'Drop size', tip: 'Base spark radius. Beats and energy enlarge it on top of this.' },
+    hueLow:      { type: 'range', min: 0, max: 360, value: 200, step: 1, label: 'Hue calm', tip: 'Color when calm / dim (cool by default).' },
+    hueHot:      { type: 'range', min: 0, max: 360, value: 320, step: 1, label: 'Hue hot', tip: 'Color it shifts toward as energy and brightness rise; beats flash near this.' },
+  },
+  _layer: null,
+  _drops: null,   // {x,y,vy,size,band,phase}
+  _count: 0,
+  init(canvasEl, _ctx, params) {
+    this._layer = makeLayer();
+    this._count = Math.round(params.dropCount);
+    this._drops = [];
+    for (let i = 0; i < this._count; i++) {
+      this._drops.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        vy: 0.5 + Math.random() * 1.5,           // per-drop fall variation
+        size: 0.6 + Math.random() * 1.0,          // per-drop size variation
+        band: i % NUM_BANDS,                       // ties twinkle/flash to a frequency band
+        phase: Math.random() * TWO_PI,             // twinkle phase offset
+      });
+    }
+  },
+  step(frame, f, params, outCtx) {
+    const lc = this._layer.ctx;
+    // Light persistence so sparks leave a short comet tail; loud => slightly longer.
+    lc.globalCompositeOperation = 'destination-out';
+    lc.globalAlpha = 0.35 - f.intensity * 0.12;
+    lc.fillStyle = '#000';
+    lc.fillRect(0, 0, W, H);
+    lc.globalCompositeOperation = 'lighter';
+    lc.globalAlpha = 1;
+
+    // INSTANT energy level: responsive blend, no full-spectrum loudness lag.
+    const rawLevel = f.bass * 0.5 + f.mid * 0.4 + f.treble * 0.55;
+    const level = clamp(rawLevel * params.sensitivity, 0, 1);
+    // Energy gates how many drops are "awake".
+    const activeFrac = clamp(params.quietFloor + level * 0.95 + f.drop * 0.3, 0, 1);
+    const activeCount = Math.round(this._count * activeFrac);
+
+    const fall = (params.fallSpeed + f.intensity * 3) * SC;
+    const baseHue = lerp(params.hueLow, params.hueHot, clamp(level + f.centroid * 0.4, 0, 1));
+    const t = frame * 0.08;
+
+    for (let i = 0; i < this._count; i++) {
+      const d = this._drops[i];
+      // Always drift down a little (even dim drops move), faster when active.
+      const moving = i < activeCount;
+      d.y += d.vy * fall * (moving ? 1 : 0.3);
+      d.x += Math.sin((d.y + d.phase * 30) * 0.01) * 0.3 * SC; // gentle horizontal sway
+      if (d.y > H + 4) { d.y = -4; d.x = Math.random() * W; }
+      if (d.x < -4) d.x += W + 8; else if (d.x > W + 4) d.x -= W + 8;
+
+      if (!moving && params.quietFloor <= 0) continue; // truly invisible when quiet
+
+      // Per-drop band energy + twinkle + beat flash
+      const bandE = f.bands[d.band];
+      const tw = params.twinkle * 0.5 * (0.5 + 0.5 * Math.sin(t + d.phase));
+      const beatFlash = (f.bandBeat[d.band] ? 1 : 0) * params.sparkle + f.beatEnvelope * params.sparkle * 0.6;
+      // Brightness: quiet floor + energy + twinkle + beat. Quiet => ~floor only.
+      let bright = params.quietFloor + level * 0.7 + bandE * 0.3 + tw + beatFlash;
+      bright = clamp(bright, 0, 1);
+      if (bright < 0.015) continue;
+
+      const radius = (params.dropSize * d.size) * SC * (1 + bandE * 1.5 + beatFlash * 2.5);
+      const hue = (baseHue + (f.bandBeat[d.band] ? 40 : 0) + bandE * 30) % 360;
+      const light = 45 + bright * 45;
+      lc.globalAlpha = bright;
+      lc.fillStyle = `hsl(${((hue % 360) + 360) % 360}, 95%, ${clamp(light, 0, 95)}%)`;
+      lc.beginPath();
+      lc.arc(d.x, d.y, radius, 0, TWO_PI);
+      lc.fill();
+      // Bright core on strong sparks for a glint
+      if (beatFlash > 0.3 || bright > 0.8) {
+        lc.fillStyle = `hsl(${((hue % 360) + 360) % 360}, 60%, 95%)`;
+        lc.beginPath();
+        lc.arc(d.x, d.y, radius * 0.4, 0, TWO_PI);
+        lc.fill();
+      }
+      lc.globalAlpha = 1;
+    }
+    lc.globalCompositeOperation = 'source-over';
+    outCtx.drawImage(this._layer.canvas, 0, 0);
+  },
+};
+
+// HSL->RGB helper for metaballs putImageData path
+function hslToRgb(h, s, l) {
+  let r, g, b;
+  if (s === 0) { r = g = b = l; }
+  else {
+    const hue2rgb = (p, q, t) => {
+      if (t < 0) t += 1; if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    };
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    r = hue2rgb(p, q, h + 1 / 3); g = hue2rgb(p, q, h); b = hue2rgb(p, q, h - 1 / 3);
+  }
+  return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+}
+
+const MODELS = [FlowField, Physarum, Metaballs, RadialBurst, Raindrops];
+let activeModel = MODELS[0];
+
+/* ---------------------------------------------------------------------------
+ * 4. PARAM-PANEL BUILDER
+ * ------------------------------------------------------------------------- */
+const modelParamsEl = document.getElementById('modelParams');
+const modelParamsTitle = document.getElementById('modelParamsTitle');
+
+function paramDomId(key) { return 'mp_' + key; }
+
+function buildParamPanel(model) {
+  // remove all but the title
+  modelParamsEl.querySelectorAll('label').forEach(el => el.remove());
+  modelParamsTitle.textContent = model.name + ' parameters';
+  for (const key in model.params) {
+    const spec = model.params[key];
+    const id = paramDomId(key);
+    const label = document.createElement('label');
+    if (spec.type === 'range') {
+      label.innerHTML =
+        `${spec.label} <span class="info" data-tip="${spec.tip || ''}">&#8505;</span> <span class="val" id="${id}Val">${spec.value}</span>`;
+      const input = document.createElement('input');
+      input.type = 'range'; input.id = id;
+      input.min = spec.min; input.max = spec.max; input.step = spec.step != null ? spec.step : 1;
+      input.value = spec.value;
+      input.addEventListener('input', () => {
+        document.getElementById(id + 'Val').textContent = input.value;
+      });
+      if (spec.reinit) input.addEventListener('change', maybeReinit);
+      label.appendChild(input);
+    } else if (spec.type === 'color') {
+      label.innerHTML = `${spec.label} <span class="info" data-tip="${spec.tip || ''}">&#8505;</span>`;
+      const input = document.createElement('input');
+      input.type = 'color'; input.id = id; input.value = spec.value;
+      if (spec.reinit) input.addEventListener('change', maybeReinit);
+      label.appendChild(input);
+    } else if (spec.type === 'checkbox') {
+      label.innerHTML = `${spec.label} <span class="info" data-tip="${spec.tip || ''}">&#8505;</span>`;
+      const input = document.createElement('input');
+      input.type = 'checkbox'; input.id = id; input.checked = !!spec.value;
+      if (spec.reinit) input.addEventListener('change', maybeReinit);
+      label.appendChild(input);
+    }
+    modelParamsEl.appendChild(label);
+  }
+}
+
+function readParams(model) {
+  const out = {};
+  for (const key in model.params) {
+    const spec = model.params[key];
+    const el = document.getElementById(paramDomId(key));
+    if (!el) { out[key] = spec.value; continue; }
+    if (spec.type === 'checkbox') out[key] = el.checked;
+    else if (spec.type === 'color') out[key] = el.value;
+    else out[key] = parseFloat(el.value);
+  }
+  return out;
+}
+
+function maybeReinit() {
+  // Re-init the active model when a reinit param changes (only meaningful while running)
+  activeModel.init(canvas, ctx, readParams(activeModel));
+}
+
+/* ---------------------------------------------------------------------------
+ * 5. RENDER LOOP + HUD
+ * ------------------------------------------------------------------------- */
+let frameCount = 0;
+let lastTime = 0;
+let fpsSmooth = 60;
+
+function setStatus(s) { document.getElementById('status').textContent = s; }
+
+const BAND_LABELS = ['sub', 'bass', 'lo-mid', 'mid', 'hi-mid', 'pres', 'brill', 'air'];
+function drawSpectrum(freqData, f) {
+  const sw = specCanvas.width = specCanvas.offsetWidth || 300;
+  const sh = specCanvas.height = specCanvas.offsetHeight || 40;
+  specCtx.clearRect(0, 0, sw, sh);
+  const n = freqData.length;
+  // Dim raw per-bin spectrum on a log-x axis (context).
+  for (let i = 1; i < n; i++) {
+    const xLeft  = Math.log(i)     / Math.log(n) * sw;
+    const xRight = Math.log(i + 1) / Math.log(n) * sw;
+    const val = freqData[i] / 255;
+    specCtx.fillStyle = `rgba(120,140,160,0.35)`;
+    specCtx.fillRect(xLeft, sh - val * sh, Math.max(1, xRight - xLeft), val * sh);
+  }
+  // Bright overlay: the 8 band energies the models actually receive.
+  if (f) {
+    const bw = sw / NUM_BANDS;
+    specCtx.font = '8px monospace';
+    specCtx.textAlign = 'center';
+    for (let b = 0; b < NUM_BANDS; b++) {
+      const e = f.bands[b];
+      const hue = 200 + (b / (NUM_BANDS - 1)) * 100;
+      specCtx.fillStyle = `hsla(${hue}, 85%, 60%, 0.85)`;
+      specCtx.fillRect(b * bw + 1, sh - e * sh, bw - 2, e * sh);
+      specCtx.fillStyle = '#888';
+      specCtx.fillText(BAND_LABELS[b], b * bw + bw / 2, sh - 2);
+    }
+  }
+}
+
+const beatLamp = document.getElementById('beatLamp');
+function meter(id, val) {
+  document.getElementById(id + 'Bar').style.width = clamp(val, 0, 1) * 100 + '%';
+  document.getElementById(id + 'Val').textContent = val.toFixed(2);
+}
+function updateHud(f) {
+  if (f.beat) { beatLamp.style.background = '#a3e635'; beatLamp.style.color = '#000'; }
+  else { beatLamp.style.background = '#222'; beatLamp.style.color = '#555'; }
+  // Instant band groups (no temporal smoothing) vs the envelope/slow signals —
+  // compare these in a short bass gap to see which actually drops.
+  meter('bass', f.bass);
+  meter('mid', f.mid);
+  meter('treble', f.treble);
+  meter('loud', f.loudness);
+  document.getElementById('intensityBar').style.width = (f.intensity * 100) + '%';
+  document.getElementById('intensityVal').textContent = f.intensity.toFixed(2);
+  document.getElementById('dropBar').style.width = (f.drop * 100) + '%';
+  document.getElementById('dropVal').textContent = f.drop.toFixed(2);
+  // flux relative to threshold (1.0 = at threshold)
+  const rel = f.threshold > 0 ? clamp(f.flux / (f.threshold * 1.5), 0, 1) : 0;
+  document.getElementById('fluxBar').style.width = (rel * 100) + '%';
+  document.getElementById('fluxVal').textContent = f.flux.toFixed(3) + ' / ' + f.threshold.toFixed(3);
+}
+
+function loop() {
+  if (!Audio.running) return;
+  const now = performance.now();
+  let dt = (now - lastTime) / 1000;
+  lastTime = now;
+  if (dt <= 0 || dt > 0.25) dt = 1 / 60; // guard against tab-switch spikes
+  fpsSmooth = lerp(fpsSmooth, 1 / dt, 0.1);
+
+  Audio.analyser.getByteFrequencyData(Audio.freqData);
+  const f = Features.compute(Audio.freqData, dt, now);
+
+  // Background (harness-owned)
+  ctx.fillStyle = v('bgColor');
+  ctx.fillRect(0, 0, W, H);
+  if (Audio.bgImg) {
+    const img = Audio.bgImg;
+    const scale = Math.max(W / img.width, H / img.height);
+    const sw = img.width * scale, sh = img.height * scale;
+    ctx.drawImage(img, (W - sw) / 2, (H - sh) / 2, sw, sh);
+  }
+
+  // Model layer
+  const params = readParams(activeModel);
+  ctx.globalAlpha = p('layerOpacity');
+  activeModel.step(frameCount, f, params, ctx);
+  ctx.globalAlpha = 1;
+
+  drawSpectrum(Audio.freqData, f);
+  updateHud(f);
+
+  const bandStr = Array.from(f.bands).map(e => e.toFixed(2)).join(' ');
+  setStatus(`${fpsSmooth.toFixed(0)}fps  amp:${f.amplitude.toFixed(2)} loud:${f.loudness.toFixed(2)} cen:${f.centroid.toFixed(2)} cmplx:${f.complexity.toFixed(2)} | bands:[${bandStr}]`);
+
+  frameCount++;
+  Audio.rafId = requestAnimationFrame(loop);
+}
+
+/* ---------------------------------------------------------------------------
+ * WIRING
+ * ------------------------------------------------------------------------- */
+// shared-slider value labels
+document.querySelectorAll('#controls > .group input[type=range]').forEach(el => {
+  const out = document.getElementById(el.id + 'Val');
+  if (out) el.addEventListener('input', () => { out.textContent = el.value; });
+});
+
+// model picker
+const picker = document.getElementById('modelPicker');
+MODELS.forEach((m, i) => {
+  const opt = document.createElement('option');
+  opt.value = String(i); opt.textContent = m.name;
+  picker.appendChild(opt);
+});
+picker.addEventListener('change', () => {
+  activeModel = MODELS[parseInt(picker.value, 10)];
+  buildParamPanel(activeModel);
+  if (Audio.running) activeModel.init(canvas, ctx, readParams(activeModel));
+});
+buildParamPanel(activeModel);
+
+document.getElementById('audioFile').addEventListener('click', e => {
+  // Clear on (re)open so picking the SAME file still fires 'change'. Doing this
+  // on click (not change) keeps the chosen filename visible after selection.
+  e.target.value = '';
+});
+document.getElementById('audioFile').addEventListener('change', e => {
+  const file = e.target.files[0];
+  if (file) Audio.loadFile(file);
+});
+document.getElementById('bgImage').addEventListener('change', e => {
+  const file = e.target.files[0]; if (file) Audio.loadBg(file);
+});
+document.getElementById('playBtn').addEventListener('click', () => Audio.play());
+document.getElementById('stopBtn').addEventListener('click', () => Audio.stop());
+
+document.getElementById('copyParams').addEventListener('click', () => {
+  const out = { model: activeModel.name, params: readParams(activeModel), shared: {
+    beatSensitivity: p('beatSensitivity'), beatMinGap: p('beatMinGap'),
+    noiseFloor: p('noiseFloor'), dropGain: p('dropGain'), beatDecay: p('beatDecay'),
+    layerOpacity: p('layerOpacity'),
+  }};
+  const str = JSON.stringify(out, null, 2);
+  document.getElementById('paramsOut').textContent = str;
+  navigator.clipboard.writeText(str).catch(() => {});
+});
+</script>
+</body>
+</html>
