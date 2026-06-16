@@ -97,6 +97,24 @@
 
   <div class="group">
     <h3>Audio Features (shared across all models)</h3>
+    <label>Beat mode <span class="info" data-tip="Tracked = lock onto a steady tempo and predict beats (fires through missed downbeats, ignores random off-grid pulses). Raw onset = fire on every spectral-flux spike (the old behavior).">&#8505;</span>
+      <select id="beatMode" style="flex:1;">
+        <option value="tracked" selected>Tracked (predict + confirm)</option>
+        <option value="raw">Raw onset</option>
+      </select>
+    </label>
+    <label>Pulse floor (ms) <span class="info" data-tip="Minimum interval to FEEL as a beat. The detector locks onto the fastest onsets (hi-hats / 8th notes), which read as 2x-4x too fast; the tempo is doubled up until it clears this floor. ~1000ms = a slow felt pulse; ~500ms = an aggressive track. Watch the BPM readout.">&#8505;</span> <span class="val" id="pulseFloorVal">650</span>
+      <input type="range" id="pulseFloor" min="300" max="1200" step="25" value="650">
+    </label>
+    <label>Tempo lock <span class="info" data-tip="How steady the detected tempo must be (0..1 confidence) before the tracker locks and starts predicting. Below this it falls back to raw onsets. Watch the confidence readout under the beat strip.">&#8505;</span> <span class="val" id="tempoLockVal">0.45</span>
+      <input type="range" id="tempoLock" min="0.1" max="0.9" step="0.05" value="0.45">
+    </label>
+    <label>Phase correction <span class="info" data-tip="Once locked, how hard a confirming onset pulls the beat clock toward the actual hit. LOW = steady, even pulse that ignores onset jitter (recommended if timing feels jerky). HIGH = follows the music tightly but wobbles with sloppy timing.">&#8505;</span> <span class="val" id="phaseCorrectVal">0.06</span>
+      <input type="range" id="phaseCorrect" min="0" max="0.5" step="0.01" value="0.06">
+    </label>
+    <label>Tempo inertia <span class="info" data-tip="How slowly the locked tempo (BPM) adapts to new evidence. HIGH = very stable, resists tempo wobble; LOW = follows tempo changes faster but can jitter.">&#8505;</span> <span class="val" id="tempoInertiaVal">0.7</span>
+      <input type="range" id="tempoInertia" min="0" max="0.95" step="0.05" value="0.7">
+    </label>
     <label>Beat sensitivity <span class="info" data-tip="How many standard deviations above the rolling mean spectral flux must rise to fire a beat. Lower = more beats (sensitive), higher = only strong onsets. Watch the BEAT lamp and the flux/thresh meter.">&#8505;</span> <span class="val" id="beatSensitivityVal">1.5</span>
       <input type="range" id="beatSensitivity" min="0.3" max="4" step="0.05" value="1.5">
     </label>
@@ -262,6 +280,13 @@ const Features = {
   bandPrev: new Float32Array(NUM_BANDS),
   beatTimes: [],          // timestamps (ms) of recent detected beats, for the HUD strip
 
+  // --- Beat tracker state (tempo + phase lock) ---
+  onsetTimes: [],         // recent raw onset timestamps, for tempo estimation
+  _fastBase: 0,           // smoothed fastest repeating interval (sub-beat grid)
+  beatPeriod: 0,          // current locked FELT-pulse interval (ms), 0 = not locked
+  nextBeatTime: 0,        // predicted time of the next beat (ms)
+  tempoConfidence: 0,     // 0..1, how steady the recent tempo is
+
   // The bundle returned to models (reused object to avoid GC churn).
   out: {
     bands: new Float32Array(NUM_BANDS),
@@ -270,6 +295,10 @@ const Features = {
     amplitude: 0, loudness: 0,
     flux: 0, threshold: 0,
     beat: false, beatStrength: 0, beatEnvelope: 0,
+    onset: false,           // raw spectral-flux onset (pre-tracking)
+    beatPredicted: false,   // tracked beat fired without a supporting onset
+    beatConfirmed: false,   // tracked beat fired and was confirmed by an onset
+    bpm: 0, tempoConfidence: 0,
     centroid: 0, complexity: 0,
     intensity: 0, drop: 0,
   },
@@ -282,6 +311,9 @@ const Features = {
     this.lastBeatTime = -1e9;
     this.bandPrev.fill(0);
     this.beatTimes = [];
+    this.onsetTimes = [];
+    this._fastBase = 0;
+    this.beatPeriod = 0; this.nextBeatTime = 0; this.tempoConfidence = 0;
   },
 
   // Music-tuned band edges in Hz (9 edges => 8 bands): sub-bass, bass, low-mid,
@@ -396,17 +428,32 @@ const Features = {
     o.threshold = threshold;
 
     const minGapMs = p('beatMinGap');
-    let beat = false, beatStrength = 0;
+    // Raw onset: an adaptive-threshold spectral-flux spike.
+    let onset = false, onsetStrength = 0;
     if (flux > threshold && flux > 1e-4 && (now - this.lastBeatTime) > minGapMs) {
-      beat = true;
-      beatStrength = clamp((flux - threshold) / (threshold + 1e-4), 0, 1);
+      onset = true;
+      onsetStrength = clamp((flux - threshold) / (threshold + 1e-4), 0, 1);
       this.lastBeatTime = now;
-      this.beatTimes.push({ t: now, s: beatStrength });
-      // keep only the last ~6s of beats
-      while (this.beatTimes.length && now - this.beatTimes[0].t > 6000) this.beatTimes.shift();
     }
+    o.onset = onset;
+
+    // --- Beat tracker: estimate tempo, then predict + confirm beats ---
+    const track = this.trackBeat(onset, onsetStrength, now);
+    const useTracked = v('beatMode') === 'tracked';
+    const beat = useTracked ? track.beat : onset;
+    const beatStrength = useTracked ? track.strength : onsetStrength;
+    o.beatPredicted = track.predicted;
+    o.beatConfirmed = track.confirmed;
+    o.bpm = this.beatPeriod > 0 ? Math.round(60000 / this.beatPeriod) : 0;
+    o.tempoConfidence = this.tempoConfidence;
+
     o.beat = beat;
     o.beatStrength = beatStrength;
+    // History strip shows whichever mode is active.
+    if (beat) {
+      this.beatTimes.push({ t: now, s: beatStrength, predicted: useTracked && track.predicted });
+      while (this.beatTimes.length && now - this.beatTimes[0].t > 6000) this.beatTimes.shift();
+    }
 
     // Per-band beats: simple adaptive-ish gate — band flux exceeds a fraction of
     // the band's own running energy. Cheap and good enough for character routing.
@@ -433,6 +480,120 @@ const Features = {
     this.prevSpectrum.set(cur);
 
     return o;
+  },
+
+  // Beat tracker (predict + confirm). Consumes raw onsets, estimates tempo, and
+  // emits beats — confirmed when an onset lands on the expected grid, predicted
+  // when the groove is steady but a hit is missing. Random off-grid onsets are
+  // rejected once locked. Falls back to raw onsets when tempo confidence is low.
+  trackBeat(onset, onsetStrength, now) {
+    const result = { beat: false, strength: 0, predicted: false, confirmed: false };
+    const lockThresh = p('tempoLock');
+
+    // Record an onset into the tempo-estimation history. Called for ALL onsets
+    // while unlocked (we need them to find the tempo), but once locked only for
+    // ON-GRID onsets — so a random off-grid pulse can't poison the tempo.
+    const recordOnset = (t) => {
+      this.onsetTimes.push(t);
+      while (this.onsetTimes.length && now - this.onsetTimes[0] > 6000) this.onsetTimes.shift();
+    };
+
+    // Decide using the PRIOR lock state whether this onset feeds tempo estimation.
+    // Gate against the FAST sub-beat grid (_fastBase), not the doubled felt-pulse
+    // period — so legitimate sub-beat onsets keep feeding tempo, but truly random
+    // off-grid pulses are still rejected.
+    const wasLocked = this.tempoConfidence >= lockThresh && this.beatPeriod > 0;
+    if (onset && wasLocked && this._fastBase > 0 && this.onsetTimes.length) {
+      const lastOnset = this.onsetTimes[this.onsetTimes.length - 1];
+      const gap = now - lastOnset;
+      // Accept if the gap is ~an integer multiple of the fast base (on the grid).
+      const k = Math.max(1, Math.round(gap / this._fastBase));
+      const expected = k * this._fastBase;
+      if (Math.abs(gap - expected) <= this._fastBase * 0.25) recordOnset(now);
+    } else if (onset) {
+      recordOnset(now); // unlocked: collect everything to find the tempo
+    }
+
+    // 1. Estimate tempo + confidence from recent onset intervals.
+    const ons = this.onsetTimes;
+    if (ons.length >= 4) {
+      const ivs = [];
+      for (let i = 1; i < ons.length; i++) ivs.push(ons[i] - ons[i - 1]);
+      const med = median(ivs);
+      // Fold ~integer multiples (missed onsets) back to the base interval.
+      const folded = ivs.map(iv => iv / Math.max(1, Math.round(iv / med)))
+                        .filter(iv => iv > 200 && iv < 2000); // 30..300 BPM sanity
+      if (folded.length >= 3) {
+        const fastBase = median(folded);
+        this._fastBase = this._fastBase > 0 ? lerp(this._fastBase, fastBase, 0.2) : fastBase;
+        const mean = folded.reduce((a, b) => a + b, 0) / folded.length;
+        let varc = 0; for (const x of folded) varc += (x - mean) * (x - mean);
+        const cv = mean > 0 ? Math.sqrt(varc / folded.length) / mean : 1;
+        const conf = clamp(1 - cv * 2.5, 0, 1);
+        // The raw period locks onto the FASTEST repeating onset (hi-hats, 8th/16th
+        // notes). Fold it UP by musical doublings (×2) until it reaches the felt-
+        // pulse floor, so we pulse on the beat you feel, not the sub-beats.
+        const pulseFloor = p('pulseFloor');
+        let base = this._fastBase;
+        while (base < pulseFloor && base > 0) base *= 2;
+        // Smoothly adopt the new tempo. Tempo inertia (slider) sets how slowly
+        // the period adapts — high inertia => very stable BPM.
+        this.tempoConfidence = lerp(this.tempoConfidence, conf, 0.1);
+        const tempoAdapt = 1 - p('tempoInertia');
+        if (this.beatPeriod === 0) this.beatPeriod = base;
+        else this.beatPeriod = lerp(this.beatPeriod, base, tempoAdapt);
+      } else {
+        this.tempoConfidence = lerp(this.tempoConfidence, 0, 0.05);
+      }
+    } else {
+      this.tempoConfidence = lerp(this.tempoConfidence, 0, 0.05);
+    }
+
+    const locked = this.tempoConfidence >= lockThresh && this.beatPeriod > 0;
+
+    if (!locked) {
+      // Not confident yet: pass raw onsets through, keep phase ready to seed.
+      this.nextBeatTime = 0;
+      if (onset) { result.beat = true; result.strength = onsetStrength; result.confirmed = true; }
+      return result;
+    }
+
+    const T = this.beatPeriod;
+    const tol = T * 0.18; // ±18% confirm window
+    const phaseCorrect = p('phaseCorrect');
+
+    // Seed phase on the first lock from the most recent onset.
+    if (this.nextBeatTime === 0) this.nextBeatTime = (onset ? now : this.lastBeatTime) + T;
+
+    // Phase keeping: an onset near a predicted slot nudges the clock toward it,
+    // but does NOT itself emit a beat. Emission is driven purely by the predicted
+    // clock below, so the pulse stays evenly spaced regardless of onset jitter.
+    let confirmedThisSlot = false;
+    if (onset) {
+      const k = Math.round((now - this.nextBeatTime) / T);
+      const slot = this.nextBeatTime + k * T;
+      if (Math.abs(now - slot) <= tol) {
+        // gentle correction (slider); small value => steady, ignores jitter
+        this.nextBeatTime += (now - slot) * phaseCorrect;
+        confirmedThisSlot = true;
+      }
+    }
+
+    // Emit on the predicted clock. The beat lands on the EVEN grid, not on the
+    // jittery onset moment — this is what removes the timing jerk.
+    if (now >= this.nextBeatTime) {
+      result.beat = true;
+      result.confirmed = confirmedThisSlot;
+      result.predicted = !confirmedThisSlot;
+      result.strength = confirmedThisSlot ? onsetStrength : (0.5 * this.tempoConfidence + 0.2);
+      this.nextBeatTime += T;
+      // Resync if we fell far behind (tab stall / big gap).
+      if (now - this.nextBeatTime > T) this.nextBeatTime = now + T;
+      return result;
+    }
+
+    // 4. Off-grid onset while locked → rejected (this kills the random pulses).
+    return result;
   },
 };
 
@@ -1121,11 +1282,11 @@ function drawBeatHistory(now) {
     beatHistCtx.fillRect(x, 0, 1, bh);
   }
 
-  // Beat ticks
+  // Beat ticks — green = confirmed by an onset, amber = predicted (filled a gap).
   for (const b of beats) {
     const x = bw - ((now - b.t) / BEAT_WINDOW_MS) * bw;
     const h = 8 + b.s * (bh - 14);          // taller = stronger beat
-    beatHistCtx.fillStyle = `hsl(150, 80%, ${45 + b.s * 35}%)`;
+    beatHistCtx.fillStyle = b.predicted ? `hsl(40, 90%, 60%)` : `hsl(150, 80%, ${45 + b.s * 35}%)`;
     beatHistCtx.fillRect(x - 1, bh - 4 - h, 2, h);
   }
   // "now" marker
@@ -1164,6 +1325,23 @@ function drawBeatHistory(now) {
   const cv = mean > 0 ? Math.sqrt(variance / folded.length) / mean : 1;
   const regularity = clamp(1 - cv * 2.5, 0, 1); // cv ~0 => 1.0; cv ~0.4 => 0
 
+  // In tracked mode the tracker's own tempo/confidence is authoritative; show it.
+  const tracked = v('beatMode') === 'tracked';
+  if (tracked && Features.beatPeriod > 0) {
+    const tBpm = Math.round(60000 / Features.beatPeriod);
+    const conf = Features.tempoConfidence;
+    const lockThresh = p('tempoLock');
+    tempoEl.textContent = tBpm + ' bpm';
+    intervalEl.textContent = Math.round(Features.beatPeriod) + ' ms';
+    regBar.style.width = (conf * 100) + '%';
+    const isLocked = conf >= lockThresh;
+    regBar.style.background = isLocked ? '#34d399' : '#fbbf24';
+    regVal.textContent = isLocked ? `LOCKED (${conf.toFixed(2)})` : `seeking (${conf.toFixed(2)})`;
+    document.getElementById('beatRegLabel').textContent = 'tempo confidence';
+    return;
+  }
+
+  document.getElementById('beatRegLabel').textContent = 'regularity';
   tempoEl.textContent = bpm + ' bpm';
   intervalEl.textContent = Math.round(baseInterval) + ' ms';
   regBar.style.width = (regularity * 100) + '%';
