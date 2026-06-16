@@ -5,10 +5,10 @@
 <title>Audio Viz Dev Harness</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: #111; color: #eee; font-family: monospace; display: flex; gap: 16px; padding: 16px; height: 100vh; overflow: hidden; }
-  #canvas-wrap { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; }
+  body { background: #111; color: #eee; font-family: monospace; display: flex; gap: 16px; padding: 16px; min-height: 100vh; align-items: flex-start; }
+  #canvas-wrap { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; position: sticky; top: 16px; }
   canvas#canvas { display: block; border: 1px solid #333; }
-  #controls { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; max-width: 520px; }
+  #controls { flex: 1; display: flex; flex-direction: column; gap: 10px; max-width: 520px; }
   .group { background: #1a1a1a; border-radius: 6px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
   .group h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #888; margin-bottom: 2px; }
   label { font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -22,12 +22,14 @@
   #status { font-size: 11px; color: #aaa; padding: 4px 0; word-break: break-all; }
   #spectrum { width: 100%; height: 40px; background: #000; border-radius: 4px; }
   /* HUD */
-  #hud { display: flex; gap: 8px; align-items: stretch; }
-  #beatLamp { width: 48px; border-radius: 4px; background: #222; display: flex; align-items: center; justify-content: center; font-size: 9px; color: #555; transition: background 60ms; }
+  #hud { display: flex; gap: 8px; align-items: flex-start; }
+  #beatLamp { width: 48px; flex-shrink: 0; align-self: stretch; min-height: 48px; border-radius: 4px; background: #222; display: flex; align-items: center; justify-content: center; font-size: 9px; color: #555; transition: background 60ms; }
   .meter-wrap { flex: 1; background: #000; border-radius: 4px; padding: 4px 6px; display: flex; flex-direction: column; gap: 3px; justify-content: center; }
   .meter { height: 8px; background: #181818; border-radius: 3px; overflow: hidden; }
   .meter > i { display: block; height: 100%; width: 0%; }
   .meter-label { font-size: 9px; color: #666; display: flex; justify-content: space-between; }
+  #beatHistoryWrap { background: #000; border-radius: 4px; padding: 4px 6px; display: flex; flex-direction: column; gap: 3px; }
+  #beatHistory { width: 100%; height: 46px; background: #0a0a0a; border-radius: 3px; display: block; }
   /* Tooltip */
   .info { display: inline-flex; align-items: center; justify-content: center; min-width: 14px; width: 14px; height: 14px; border-radius: 50%; background: #333; color: #888; font-size: 9px; cursor: default; flex-shrink: 0; position: relative; align-self: center; }
   .info:hover { background: #444; color: #ccc; }
@@ -56,6 +58,13 @@
       <div class="meter-label"><span>flux / thresh</span><span id="fluxVal">0.00</span></div>
       <div class="meter"><i id="fluxBar" style="background:#a3e635"></i></div>
     </div>
+  </div>
+  <div id="beatHistoryWrap">
+    <div class="meter-label" style="padding:0 2px;"><span>beats (last 5s)</span><span id="beatTempoVal">— bpm</span></div>
+    <canvas id="beatHistory" width="360" height="46"></canvas>
+    <div class="meter-label" style="padding:0 2px;"><span>interval</span><span id="beatIntervalVal">— ms</span></div>
+    <div class="meter"><i id="beatRegBar" style="background:#34d399"></i></div>
+    <div class="meter-label" style="padding:0 2px;"><span id="beatRegLabel">regularity</span><span id="beatRegVal">—</span></div>
   </div>
 </div>
 
@@ -251,6 +260,7 @@ const Features = {
   intensitySlow: 0,
   lastBeatTime: -1e9,
   bandPrev: new Float32Array(NUM_BANDS),
+  beatTimes: [],          // timestamps (ms) of recent detected beats, for the HUD strip
 
   // The bundle returned to models (reused object to avoid GC churn).
   out: {
@@ -271,6 +281,7 @@ const Features = {
     this.intensity = 0; this.intensitySlow = 0;
     this.lastBeatTime = -1e9;
     this.bandPrev.fill(0);
+    this.beatTimes = [];
   },
 
   // Music-tuned band edges in Hz (9 edges => 8 bands): sub-bass, bass, low-mid,
@@ -390,6 +401,9 @@ const Features = {
       beat = true;
       beatStrength = clamp((flux - threshold) / (threshold + 1e-4), 0, 1);
       this.lastBeatTime = now;
+      this.beatTimes.push({ t: now, s: beatStrength });
+      // keep only the last ~6s of beats
+      while (this.beatTimes.length && now - this.beatTimes[0].t > 6000) this.beatTimes.shift();
     }
     o.beat = beat;
     o.beatStrength = beatStrength;
@@ -819,65 +833,87 @@ const RadialBurst = {
 const Raindrops = {
   name: 'Raindrops (sparks)',
   params: {
-    dropCount:   { type: 'range', min: 100, max: 2000, value: 700, step: 50, label: 'Drops', tip: 'Total drops in the field. A fraction are active depending on energy; the rest stay dark.', reinit: true },
-    fallSpeed:   { type: 'range', min: 0.3, max: 6, value: 1.6, step: 0.1, label: 'Fall speed', tip: 'Base downward drift. Rises with intensity so ramps feel like heavier rain.' },
+    columns:     { type: 'range', min: 1, max: 12, value: 4, step: 1, label: 'Columns', tip: 'Number of evenly-spaced columns across the screen. Rows are derived to keep cells roughly square.', reinit: true },
+    drift:       { type: 'range', min: 0, max: 2, value: 0.4, step: 0.05, label: 'Drift', tip: 'Slow continuous downward creep between beats, so motion stays alive during pulse-less stretches. 0 = grid freezes between beats.' },
+    snap:        { type: 'range', min: 0.05, max: 1, value: 0.3, step: 0.05, label: 'Beat snap', tip: 'How sharply the grid eases to its new position after a beat. High = hard snap (one row jump per pulse); low = smooth glide.' },
+    swayAmount:  { type: 'range', min: 0, max: 1, value: 0.33, step: 0.01, label: 'Sway (× column)', tip: 'How far the whole grid swings left/right each beat, as a fraction of one column width. 0.33 ≈ a third of a cell. Alternates sides per pulse.' },
     quietFloor:  { type: 'range', min: 0, max: 0.25, value: 0.04, step: 0.01, label: 'Quiet glow', tip: 'How visible drops are at silence. 0 = fully invisible when quiet; raise for a faint constant shimmer.' },
     sensitivity: { type: 'range', min: 0.5, max: 4, value: 1.8, step: 0.1, label: 'Energy gain', tip: 'How sharply brightness ramps with instant band energy. Higher = darker quiet passages, brighter loud ones.' },
     sparkle:     { type: 'range', min: 0, max: 1, value: 0.6, step: 0.05, label: 'Beat sparkle', tip: 'How much beats make drops flare in size and brightness — the pulse-to-the-beat.' },
     twinkle:     { type: 'range', min: 0, max: 1, value: 0.5, step: 0.05, label: 'Twinkle', tip: 'Per-drop random shimmer independent of beats, for a living rain texture.' },
-    dropSize:    { type: 'range', min: 0.5, max: 4, value: 1.4, step: 0.1, label: 'Drop size', tip: 'Base spark radius. Beats and energy enlarge it on top of this.' },
+    dropSize:    { type: 'range', min: 0.5, max: 6, value: 2.2, step: 0.1, label: 'Drop size', tip: 'Base spark radius. Beats and energy enlarge it on top of this.' },
     hueLow:      { type: 'range', min: 0, max: 360, value: 200, step: 1, label: 'Hue calm', tip: 'Color when calm / dim (cool by default).' },
     hueHot:      { type: 'range', min: 0, max: 360, value: 320, step: 1, label: 'Hue hot', tip: 'Color it shifts toward as energy and brightness rise; beats flash near this.' },
   },
   _layer: null,
-  _drops: null,   // {x,y,vy,size,band,phase}
+  _drops: null,   // {bx,by,band,phase} — bx/by are the FIXED grid base positions
   _count: 0,
+  _scrollY: 0,        // current vertical grid offset (eased toward _scrollTarget)
+  _scrollTarget: 0,   // accumulates slow drift + one rowSpacing per beat
+  _swayX: 0,          // current horizontal grid offset (eased toward target)
+  _swaySide: 1,       // flips ±1 each beat for alternating L/R
   init(canvasEl, _ctx, params) {
     this._layer = makeLayer();
-    this._count = Math.round(params.dropCount);
+    // Evenly-spaced grid: `columns` across, rows derived to keep cells ~square.
+    const cols = Math.max(1, Math.round(params.columns));
+    const colSpacing = W / cols;
+    const rows = Math.max(2, Math.round(H / colSpacing));
+    const rowSpacing = H / rows;
     this._drops = [];
-    for (let i = 0; i < this._count; i++) {
-      this._drops.push({
-        x: Math.random() * W,
-        y: Math.random() * H,
-        vy: 0.5 + Math.random() * 1.5,           // per-drop fall variation
-        size: 0.6 + Math.random() * 1.0,          // per-drop size variation
-        band: i % NUM_BANDS,                       // ties twinkle/flash to a frequency band
-        phase: Math.random() * TWO_PI,             // twinkle phase offset
-      });
+    let i = 0;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        this._drops.push({
+          bx: (c + 0.5) * colSpacing,              // fixed column position
+          by: (r + 0.5) * rowSpacing,              // fixed base row position
+          band: i % NUM_BANDS,                       // ties twinkle/flash to a frequency band
+          phase: (i * 0.61803) % 1 * TWO_PI,         // deterministic twinkle offset
+        });
+        i++;
+      }
     }
+    this._count = this._drops.length;
+    this._rowSpacing = rowSpacing;
+    this._colSpacing = colSpacing;
+    // Grid is periodic over exactly H (rows * rowSpacing). Wrapping by H keeps
+    // every row aligned forever and the top always populated.
+    this._period = rows * rowSpacing;
+    this._scrollY = 0; this._scrollTarget = 0; this._swayX = 0; this._swaySide = 1;
   },
   step(frame, f, params, outCtx) {
     const lc = this._layer.ctx;
-    // Light persistence so sparks leave a short comet tail; loud => slightly longer.
-    lc.globalCompositeOperation = 'destination-out';
-    lc.globalAlpha = 0.35 - f.intensity * 0.12;
-    lc.fillStyle = '#000';
-    lc.fillRect(0, 0, W, H);
+    // No trails: clear the layer fully each frame.
+    lc.clearRect(0, 0, W, H);
     lc.globalCompositeOperation = 'lighter';
-    lc.globalAlpha = 1;
 
     // INSTANT energy level: responsive blend, no full-spectrum loudness lag.
     const rawLevel = f.bass * 0.5 + f.mid * 0.4 + f.treble * 0.55;
     const level = clamp(rawLevel * params.sensitivity, 0, 1);
-    // Energy gates how many drops are "awake".
-    const activeFrac = clamp(params.quietFloor + level * 0.95 + f.drop * 0.3, 0, 1);
-    const activeCount = Math.round(this._count * activeFrac);
 
-    const fall = (params.fallSpeed + f.intensity * 3) * SC;
+    // --- Beat-driven grid motion ---
+    // On a clear pulse: step the grid down exactly one row (new line at top) and
+    // flip the sway to the opposite side. Between beats: slow continuous drift.
+    if (f.beat) {
+      this._scrollTarget += this._rowSpacing;        // advance one row per pulse
+      this._swaySide = -this._swaySide;              // alternate L/R
+    }
+    this._scrollTarget += (params.drift + f.intensity * 1.5) * SC; // slow drift between beats
+    // Ease toward targets (snappy on beats, smooth between).
+    this._scrollY = lerp(this._scrollY, this._scrollTarget, clamp(params.snap, 0, 1));
+    const swayAmp = this._colSpacing * params.swayAmount;          // sway target
+    this._swayX = lerp(this._swayX, this._swaySide * swayAmp, clamp(params.snap * 0.8, 0, 1));
+
     const baseHue = lerp(params.hueLow, params.hueHot, clamp(level + f.centroid * 0.4, 0, 1));
     const t = frame * 0.08;
+    const period = this._period;
 
     for (let i = 0; i < this._count; i++) {
       const d = this._drops[i];
-      // Always drift down a little (even dim drops move), faster when active.
-      const moving = i < activeCount;
-      d.y += d.vy * fall * (moving ? 1 : 0.3);
-      d.x += Math.sin((d.y + d.phase * 30) * 0.01) * 0.3 * SC; // gentle horizontal sway
-      if (d.y > H + 4) { d.y = -4; d.x = Math.random() * W; }
-      if (d.x < -4) d.x += W + 8; else if (d.x > W + 4) d.x -= W + 8;
-
-      if (!moving && params.quietFloor <= 0) continue; // truly invisible when quiet
+      // Render position = fixed base + grid offsets, wrapped into [0, period) so
+      // the top stays populated and rows never drift out of alignment.
+      let y = (d.by + this._scrollY) % period;
+      if (y < 0) y += period;
+      const x = d.bx + this._swayX;
 
       // Per-drop band energy + twinkle + beat flash
       const bandE = f.bands[d.band];
@@ -888,19 +924,19 @@ const Raindrops = {
       bright = clamp(bright, 0, 1);
       if (bright < 0.015) continue;
 
-      const radius = (params.dropSize * d.size) * SC * (1 + bandE * 1.5 + beatFlash * 2.5);
+      const radius = params.dropSize * SC * (1 + bandE * 1.5 + beatFlash * 2.5);
       const hue = (baseHue + (f.bandBeat[d.band] ? 40 : 0) + bandE * 30) % 360;
       const light = 45 + bright * 45;
       lc.globalAlpha = bright;
       lc.fillStyle = `hsl(${((hue % 360) + 360) % 360}, 95%, ${clamp(light, 0, 95)}%)`;
       lc.beginPath();
-      lc.arc(d.x, d.y, radius, 0, TWO_PI);
+      lc.arc(x, y, radius, 0, TWO_PI);
       lc.fill();
       // Bright core on strong sparks for a glint
       if (beatFlash > 0.3 || bright > 0.8) {
         lc.fillStyle = `hsl(${((hue % 360) + 360) % 360}, 60%, 95%)`;
         lc.beginPath();
-        lc.arc(d.x, d.y, radius * 0.4, 0, TWO_PI);
+        lc.arc(x, y, radius * 0.4, 0, TWO_PI);
         lc.fill();
       }
       lc.globalAlpha = 1;
@@ -1056,6 +1092,83 @@ function updateHud(f) {
   const rel = f.threshold > 0 ? clamp(f.flux / (f.threshold * 1.5), 0, 1) : 0;
   document.getElementById('fluxBar').style.width = (rel * 100) + '%';
   document.getElementById('fluxVal').textContent = f.flux.toFixed(3) + ' / ' + f.threshold.toFixed(3);
+  drawBeatHistory(performance.now());
+}
+
+// Median of a numeric array (non-mutating).
+function median(arr) {
+  if (!arr.length) return 0;
+  const s = arr.slice().sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+const beatHistCanvas = document.getElementById('beatHistory');
+const beatHistCtx = beatHistCanvas.getContext('2d');
+const BEAT_WINDOW_MS = 5000;
+function drawBeatHistory(now) {
+  const bw = beatHistCanvas.width, bh = beatHistCanvas.height;
+  beatHistCtx.clearRect(0, 0, bw, bh);
+  const beats = Features.beatTimes.filter(b => now - b.t <= BEAT_WINDOW_MS);
+
+  // Timeline: right edge = now, left edge = now - 5s.
+  beatHistCtx.fillStyle = '#1b1b1b';
+  beatHistCtx.fillRect(0, bh - 3, bw, 1);
+  // second gridlines
+  beatHistCtx.fillStyle = '#161616';
+  for (let s = 1; s <= 5; s++) {
+    const x = bw - (s * 1000 / BEAT_WINDOW_MS) * bw;
+    beatHistCtx.fillRect(x, 0, 1, bh);
+  }
+
+  // Beat ticks
+  for (const b of beats) {
+    const x = bw - ((now - b.t) / BEAT_WINDOW_MS) * bw;
+    const h = 8 + b.s * (bh - 14);          // taller = stronger beat
+    beatHistCtx.fillStyle = `hsl(150, 80%, ${45 + b.s * 35}%)`;
+    beatHistCtx.fillRect(x - 1, bh - 4 - h, 2, h);
+  }
+  // "now" marker
+  beatHistCtx.fillStyle = '#a3e635';
+  beatHistCtx.fillRect(bw - 1, 0, 1, bh);
+
+  // Tempo + regularity from inter-beat intervals.
+  const intervals = [];
+  for (let i = 1; i < beats.length; i++) intervals.push(beats[i].t - beats[i - 1].t);
+  const tempoEl = document.getElementById('beatTempoVal');
+  const intervalEl = document.getElementById('beatIntervalVal');
+  const regBar = document.getElementById('beatRegBar');
+  const regVal = document.getElementById('beatRegVal');
+
+  if (intervals.length < 3) {
+    tempoEl.textContent = '— bpm';
+    intervalEl.textContent = '— ms';
+    regBar.style.width = '0%';
+    regVal.textContent = 'need more beats';
+    return;
+  }
+
+  const med = median(intervals);
+  // Fold intervals that are ~integer multiples of the median back to the base
+  // beat, so an occasional MISSED downbeat (≈2× gap) still reads as regular.
+  const folded = intervals.map(iv => {
+    const k = Math.max(1, Math.round(iv / med));
+    return iv / k;
+  });
+  const baseInterval = median(folded);
+  const bpm = baseInterval > 0 ? Math.round(60000 / baseInterval) : 0;
+  // Regularity = 1 - coefficient of variation of folded intervals (clamped).
+  const mean = folded.reduce((a, b) => a + b, 0) / folded.length;
+  let variance = 0;
+  for (const v of folded) variance += (v - mean) * (v - mean);
+  const cv = mean > 0 ? Math.sqrt(variance / folded.length) / mean : 1;
+  const regularity = clamp(1 - cv * 2.5, 0, 1); // cv ~0 => 1.0; cv ~0.4 => 0
+
+  tempoEl.textContent = bpm + ' bpm';
+  intervalEl.textContent = Math.round(baseInterval) + ' ms';
+  regBar.style.width = (regularity * 100) + '%';
+  regBar.style.background = regularity > 0.6 ? '#34d399' : regularity > 0.3 ? '#fbbf24' : '#f87171';
+  regVal.textContent = regularity > 0.6 ? 'steady' : regularity > 0.3 ? 'loose' : 'erratic';
 }
 
 function loop() {
