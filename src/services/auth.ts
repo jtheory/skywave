@@ -1,9 +1,9 @@
-import { BskyAgent } from '@atproto/api'
+import { AtpAgent } from '@atproto/api'
 import { AuthState } from '../types'
 import { StorageService } from './storage'
 
 export class AuthService {
-  private agent: BskyAgent
+  private agent: AtpAgent
   private authState: AuthState | null = null
   private isAuthenticated = false
 
@@ -11,7 +11,7 @@ export class AuthService {
     private storage: StorageService,
     private onAuthChange?: (authenticated: boolean, handle?: string) => void
   ) {
-    this.agent = new BskyAgent({
+    this.agent = new AtpAgent({
       service: 'https://bsky.social',
     })
 
@@ -19,7 +19,7 @@ export class AuthService {
     this.authState = this.storage.loadAuthState()
   }
 
-  getAgent(): BskyAgent {
+  getAgent(): AtpAgent {
     return this.agent
   }
 

@@ -1,4 +1,4 @@
-import { BskyAgent } from '@atproto/api'
+import { AtpAgent } from '@atproto/api'
 import { Post } from '../types'
 
 export interface PostOptions {
@@ -21,7 +21,7 @@ export interface PostResponse {
 }
 
 export class BlueskyService {
-  constructor(private getAgent: () => BskyAgent) {}
+  constructor(private getAgent: () => AtpAgent) {}
 
   async createPost(options: PostOptions): Promise<PostResponse> {
     const agent = this.getAgent()

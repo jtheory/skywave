@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Reactive Viz Prototype</title>
+  <style>
+    body { background: #111; color: #eee; font-family: system-ui, sans-serif; margin: 0; padding: 16px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+    canvas { max-width: 100%; max-height: 80vh; border-radius: 8px; background: #000; }
+    label { font-size: 14px; }
+    #status { font-size: 13px; opacity: 0.8; }
+  </style>
+</head>
+<body>
+  <h2>Reactive visualizer prototype</h2>
+  <div class="row">
+    <label>Audio <input type="file" id="audio" accept="audio/*"></label>
+    <label>Art <input type="file" id="art" accept="image/*"></label>
+    <label>Style
+      <select id="style">
+        <option value="mirror-bars">Mirror bars</option>
+        <option value="radial">Radial</option>
+        <option value="spectrum">Spectrum</option>
+      </select>
+    </label>
+    <label>Aspect
+      <select id="aspect">
+        <option value="720x720">1:1</option>
+        <option value="720x900">4:5</option>
+        <option value="720x1280">9:16</option>
+      </select>
+    </label>
+    <label>Title <input id="title" value="Night Drive"></label>
+    <label>Subtitle <input id="subtitle" value="new single · out Friday"></label>
+  </div>
+  <div class="row">
+    <audio id="player" controls></audio>
+    <span id="status">Load an audio file. Preview is live and instant, no encoding.</span>
+  </div>
+  <canvas id="canvas" width="720" height="720"></canvas>
+
+  <script type="module">
+    import { extractFrameFeatures } from '/src/utils/audioFeatures.ts';
+    import { ReactiveRenderer } from '/src/utils/reactiveRenderer.ts';
+
+    const FPS = 30;
+    const $ = (id) => document.getElementById(id);
+    const canvas = $('canvas');
+    const ctx = canvas.getContext('2d');
+    let features = null, art = null, renderer = null, lastFrame = -1;
+
+    function build() {
+      if (!features) return;
+      const [w, h] = $('aspect').value.split('x').map(Number);
+      canvas.width = w; canvas.height = h;
+      renderer = new ReactiveRenderer(features, {
+        style: $('style').value, width: w, height: h, art,
+        title: $('title').value, subtitle: $('subtitle').value,
+        accent: '#ffffff', background: '#141428',
+      });
+      lastFrame = -1;
+      renderer.render(ctx, 0);
+    }
+
+    $('audio').addEventListener('change', async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      $('player').src = URL.createObjectURL(file);
+      const t0 = performance.now();
+      const ac = new AudioContext();
+      const buf = await ac.decodeAudioData(await file.arrayBuffer());
+      features = extractFrameFeatures(buf, FPS);
+      $('status').textContent = `Analysed ${buf.duration.toFixed(1)}s in ${(performance.now() - t0).toFixed(0)}ms`;
+      window.__features = features;
+      build();
+    });
+    $('art').addEventListener('change', async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      art = await createImageBitmap(file);
+      build();
+    });
+    for (const id of ['style', 'aspect', 'title', 'subtitle']) $(id).addEventListener('input', build);
+
+    // Live preview: render the frame matching the audio's current time
+    function tick() {
+      if (renderer) {
+        const frame = Math.floor($('player').currentTime * FPS);
+        if (frame !== lastFrame) {
+          if (frame < lastFrame) renderer.reset();
+          renderer.render(ctx, frame);
+          lastFrame = frame;
+        }
+      }
+      requestAnimationFrame(tick);
+    }
+    tick();
+
+    // Hook for headless rendering of every frame (used for demo export)
+    window.__renderFrame = (i) => { if (i === 0) renderer.reset(); renderer.render(ctx, i); return canvas.toDataURL('image/jpeg', 0.9); };
+  </script>
+</body>
+</html>

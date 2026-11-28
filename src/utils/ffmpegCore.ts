@@ -1,5 +1,7 @@
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { fetchFile } from '@ffmpeg/util';
+import coreURL from '@ffmpeg/core?url';
+import wasmURL from '@ffmpeg/core/wasm?url';
 import { STILL_IMAGE_SETTINGS, WAVEFORM_SETTINGS, VIDEO_DIMENSIONS } from '../config/ffmpegSettings';
 
 // Re-export settings for test pages and other modules
@@ -224,19 +226,11 @@ async function loadFFmpeg(): Promise<FFmpeg> {
   });
 
   try {
-    console.log('Loading FFmpeg from local files...');
+    console.log('Loading FFmpeg core...');
 
-    // For Vite dev server, we need absolute URLs
-    const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    const baseURL = isDev
-      ? `${window.location.origin}/ffmpeg`
-      : '/ffmpeg';
-
-    // Load in single-threaded mode
-    await ffmpeg.load({
-      coreURL: `${baseURL}/ffmpeg-core.js`,
-      wasmURL: `${baseURL}/ffmpeg-core.wasm`,
-    });
+    // Core JS + WASM are bundled by Vite from the @ffmpeg/core package
+    // (single-threaded build), so updating is just a package bump.
+    await ffmpeg.load({ coreURL, wasmURL });
     console.log('FFmpeg loaded successfully');
 
     ffmpegLoaded = true;
