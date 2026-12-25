@@ -6,7 +6,7 @@ An open-source, static web app that lets musicians (and other audio creators) tu
 
 ## Current State
 
-**Working:** Audio file selection, optional background image, markdown text overlay, waveform with playhead generation, in-browser FFmpeg video encoding, posting to Bluesky with optional text.
+**Working:** Template studio for musicians and podcasters (audio-reactive visuals, captions, clip selection, WebCodecs export), posting to Bluesky.
 
 **Gap being filled:** No existing OSS tool does audio → visualization video → Bluesky post as a single workflow. Headliner/Wavve are paid SaaS and platform-agnostic. Bluecast is live streaming only.
 
@@ -64,16 +64,16 @@ Priority-ordered. Phase 1 ships before anything else. Phases 2–3 can interleav
 
 ### Phase 2: Core Polish
 
-- [ ] 2.1 — Visualization options — Bar visualizer, radial, spectrum analyzer (bars most popular)
-- [ ] 2.2 — Layout presets/templates — Dark minimal, album-art-focused, bold text overlay (2–3 presets)
-- [ ] 2.3 — Aspect ratio selector — Square (1:1), portrait (9:16), landscape (16:9)
-- [ ] 2.4 — Encoding UX — Progress bar, preview before post, estimated time
+- [x] 2.1 — Visualization options — Bar visualizer, radial, spectrum analyzer (bars most popular)
+- [x] 2.2 — Layout presets/templates — 4 music + 3 podcast templates
+- [x] 2.3 — Aspect ratio selector (1:1, 4:5, 9:16) — Square (1:1), portrait (9:16), landscape (16:9)
+- [x] 2.4 — Encoding UX — Progress bar, preview before post, estimated time
 - [ ] 2.5 — Error handling — Auth failures, encoding errors, file size warnings
 
 ### Phase 3: Features
 
-- [ ] 3.1 — Audio trimming — Select start/end within audio file (up to 3 min)
-- [ ] 3.2 — Caption/subtitle support — Auto-gen or manual .vtt overlay `STRETCH`
+- [x] 3.1 — Audio trimming (+ "find the best part") — Select start/end within audio file (up to 3 min)
+- [x] 3.2 — Caption/subtitle support — Auto-gen or manual .vtt overlay `STRETCH`
 - [ ] 3.3 — Batch/queue posting — Generate multiple clips from one track `STRETCH`
 - [ ] 3.4 — Shareable templates — URL-encoded preset configs `STRETCH`
 

@@ -5,23 +5,25 @@
 **SkyWave OSS** — An open-source, static web app that lets musicians turn audio files into video posts with waveform visualizations for Bluesky.
 
 ### What It Does
-- Load audio files and optional background images
-- Generate waveform visualizations with playhead animation
-- Add markdown text overlays
-- Encode video in-browser using FFmpeg WASM
-- Post directly to Bluesky with optional caption text
+- Load audio, pick a template (music or podcast), style it, add captions, choose a clip
+- Render audio-reactive visuals from per-frame spectral analysis (live preview == export)
+- Encode in-browser with WebCodecs + mediabunny (FFmpeg WASM fallback)
+- Post directly to Bluesky
 
 ### Architecture
 - Static web app (Vite + TypeScript)
-- In-browser FFmpeg WASM for video encoding (no backend needed)
+- `src/utils/audioFeatures.ts` — per-frame band levels / onsets / kick; best-section finder
+- `src/render/` — `kit.ts` drawing primitives, `templates.ts` (one draw() per template), `engine.ts` (smoothing, state per frame)
+- `src/utils/videoExport.ts` — WebCodecs/mediabunny export, FFmpeg fallback (`ffmpegCore.ts`)
+- `src/utils/captions.ts` + `src/workers/transcribe.worker.ts` — captions (SRT/VTT, pasted text timing, Whisper)
 - Direct Bluesky API integration via @atproto/api
 - Deployed on Netlify
 - Auth: App passwords stored in localStorage (opt-in)
 
 ### Current State
-**Working:** Audio file selection, optional background image, markdown text overlay, waveform with playhead generation, in-browser FFmpeg video encoding, posting to Bluesky with optional text.
+**Working:** 7 templates (4 music, 3 podcast) in 1:1 / 4:5 / 9:16, live preview, clip selection + "find the best part", captions (import / paste-and-time / Whisper), WebCodecs export, posting with generated alt text. Editor works without login; Bluesky connect is only needed to post.
 
-**Next priorities:** Branding & identity (Phase 1), visualization options (Phase 2), polish & error handling.
+**Next priorities:** OAuth instead of app passwords, Bluesky video-service upload with processing status, more templates, user testing with real tracks and episodes.
 
 ## Important Rules
 

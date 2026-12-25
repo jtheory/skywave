@@ -31,7 +31,7 @@ export class AuthService {
     return this.isAuthenticated
   }
 
-  async login(handle: string, appPassword: string): Promise<string> {
+  async login(handle: string, appPassword: string, remember = false): Promise<string> {
     try {
       const response = await this.agent.login({
         identifier: handle,
@@ -47,7 +47,8 @@ export class AuthService {
         appPassword: appPassword,
         session: response,
       }
-      this.storage.saveAuthState(this.authState)
+      // Only persist the app password if the user opted in
+      if (remember) this.storage.saveAuthState(this.authState)
       this.isAuthenticated = true
 
       if (this.onAuthChange) {

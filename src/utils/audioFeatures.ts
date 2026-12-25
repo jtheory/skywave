@@ -178,3 +178,94 @@ export class Smoother {
     return this.values;
   }
 }
+
+/**
+ * Find the most energetic section of a given length (e.g. the drop or chorus).
+ * Scores each window by mean loudness plus transient density, so a busy
+ * chorus beats a long sustained pad. Returns start time in seconds.
+ */
+export function findBestSection(features: FrameFeatures, lengthSec: number): number {
+  const { fps, frameCount, rms, onset } = features;
+  const win = Math.min(frameCount, Math.round(lengthSec * fps));
+  if (win >= frameCount) return 0;
+  const score = new Float32Array(frameCount);
+  for (let f = 0; f < frameCount; f++) score[f] = rms[f] + 0.6 * onset[f];
+  let sum = 0;
+  for (let f = 0; f < win; f++) sum += score[f];
+  let best = sum, bestStart = 0;
+  for (let f = win; f < frameCount; f++) {
+    sum += score[f] - score[f - win];
+    if (sum > best) { best = sum; bestStart = f - win + 1; }
+  }
+  // Snap back to the nearest strong onset just before the window so the clip
+  // starts on a hit rather than mid-phrase.
+  let snap = bestStart;
+  for (let f = bestStart; f >= Math.max(0, bestStart - fps); f--) {
+    if (onset[f] > 0.6) { snap = f; break; }
+  }
+  return snap / fps;
+}
+
+/**
+ * Synthetic features (a 120 BPM groove) for animating template thumbnails
+ * before the user has loaded any audio.
+ */
+export function demoFeatures(seconds = 8, fps = 30, bandCount = 32): FrameFeatures {
+  const frameCount = seconds * fps;
+  const bands: Float32Array[] = [];
+  const rms = new Float32Array(frameCount);
+  const onset = new Float32Array(frameCount);
+  const kick = new Float32Array(frameCount);
+  let seed = 7;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let f = 0; f < frameCount; f++) {
+    const t = f / fps;
+    const beatPhase = (t * 2) % 1;            // 120 BPM
+    const hit = Math.exp(-beatPhase * 6);
+    const offHit = Math.exp(-((beatPhase + 0.5) % 1) * 10);
+    kick[f] = beatPhase < 1 / fps * 2 ? 1 : 0;
+    onset[f] = Math.max(kick[f], offHit > 0.9 ? 0.5 : 0);
+    rms[f] = 0.35 + 0.6 * hit;
+    const b = new Float32Array(bandCount);
+    for (let i = 0; i < bandCount; i++) {
+      const x = i / bandCount;
+      const low = Math.exp(-x * 6) * hit;
+      const mid = 0.45 * Math.exp(-Math.pow((x - 0.45) * 4, 2)) * (0.6 + 0.4 * Math.sin(t * 3 + i));
+      const high = 0.4 * x * offHit;
+      b[i] = Math.min(1, low + mid + high + 0.12 * rand());
+    }
+    bands.push(b);
+  }
+  return { bands, rms, onset, kick, frameCount, fps, duration: seconds };
+}
+
+/** Decode an audio file to an AudioBuffer. */
+export async function decodeAudio(file: Blob): Promise<AudioBuffer> {
+  const ctx = new AudioContext();
+  try {
+    return await ctx.decodeAudioData(await file.arrayBuffer());
+  } finally {
+    ctx.close();
+  }
+}
+
+/**
+ * Copy [start, start+length) seconds out of a buffer, with short fades so the
+ * clip doesn't click at the edges (and loops smoothly in the feed).
+ */
+export function sliceAudio(buffer: AudioBuffer, start: number, length: number): AudioBuffer {
+  const sr = buffer.sampleRate;
+  const s0 = Math.max(0, Math.floor(start * sr));
+  const n = Math.max(1, Math.min(buffer.length - s0, Math.floor(length * sr)));
+  const out = new AudioBuffer({ length: n, sampleRate: sr, numberOfChannels: buffer.numberOfChannels });
+  const fadeIn = Math.min(n, Math.floor(0.015 * sr));
+  const fadeOut = Math.min(n, Math.floor(0.25 * sr));
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const src = buffer.getChannelData(c).subarray(s0, s0 + n);
+    const dst = new Float32Array(src);
+    for (let i = 0; i < fadeIn; i++) dst[i] *= i / fadeIn;
+    for (let i = 0; i < fadeOut; i++) dst[n - 1 - i] *= i / fadeOut;
+    out.copyToChannel(dst, c);
+  }
+  return out;
+}
