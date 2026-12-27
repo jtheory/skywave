@@ -102,6 +102,11 @@ Based on what's most popular in audiograms and music-sharing contexts:
   - *Jounce:* amplitude/beats kick the swarm, adding turbulence or bursts of speed.
   - *Attractor hot spots:* audio shifts invisible attractor points the agents tend towards. They keep swarming but loosely hint at shapes, letters or faces (e.g. attractors sampled from an image or glyph outline).
 - **Ant swarm variant** — Same idea with different physics: ground-bound, trail-following and pheromone-like paths instead of free flight. Could trace shapes more literally as ants converge on trails.
+- **Oscilloscope → single-line art** — The Oscilloscope's trace already reads like continuous-line drawing. Occasionally, seemingly by chance, it morphs for the space of a beat into an elegant one-line drawing (a portrait, a hand, a bird) and then dissolves back into the live waveform.
+  - *Drawings:* a themed library of single-stroke line drawings, gathered (licence-clean) or generated. Each is stored as one ordered polyline, resampled to the scope's point count so the two shapes can blend point by point.
+  - *Morph:* blend the scope points toward the drawing. The amount follows an envelope on the beat grid (ease in → hold → release), and the live waveform keeps wobbling the line so it still feels audio-driven.
+  - *Timing:* which beats trigger it comes from a seeded hash of the beat index, favouring downbeats and strong sections, with a rate limit. That keeps preview == export.
+  - *Open:* where the drawings come from (curated set vs. generated, e.g. TSP-art or a stroke-ordering pass over line art), how themes are picked (per track, or chosen by the user), and how rare it should be so it stays a surprise.
 - Implementation notes: needs deterministic per-frame simulation (seeded RNG, fixed timestep) so the FFmpeg render matches the preview. Per-frame audio features (RMS, onset, band energies) would feed the forces.
 
 ### Template Ideas
