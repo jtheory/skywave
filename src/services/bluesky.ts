@@ -1,4 +1,4 @@
-import { BskyAgent } from '@atproto/api'
+import { AtpAgent } from '@atproto/api'
 import { Post } from '../types'
 
 export interface PostOptions {
@@ -8,6 +8,7 @@ export interface PostOptions {
   imageDimensions?: { width: number; height: number }
   videoBlob?: any
   videoAlt?: string
+  videoAspect?: { width: number; height: number }
   replyTo?: {
     root: { uri: string; cid: string }
     parent: { uri: string; cid: string }
@@ -21,7 +22,7 @@ export interface PostResponse {
 }
 
 export class BlueskyService {
-  constructor(private getAgent: () => BskyAgent) {}
+  constructor(private getAgent: () => AtpAgent) {}
 
   async createPost(options: PostOptions): Promise<PostResponse> {
     const agent = this.getAgent()
@@ -42,10 +43,7 @@ export class BlueskyService {
         $type: 'app.bsky.embed.video',
         video: options.videoBlob,
         alt: options.videoAlt || '',
-        aspectRatio: {
-          width: 9,
-          height: 16,
-        },
+        aspectRatio: options.videoAspect || { width: 1, height: 1 },
       }
     } else if (options.imageBlob) {
       postData.embed = {
@@ -130,24 +128,16 @@ export class BlueskyService {
     }
   }
 
-  createPostFromResponse(response: PostResponse, text: string, author: any, replyTo?: any): Post {
+  /** Look up a post by bsky.app URL and build the reply refs for answering it. */
+  async replyRefsFor(url: string): Promise<PostOptions['replyTo']> {
+    const uri = await this.resolveUrlToUri(url.trim())
+    if (!uri) throw new Error('That doesn’t look like a Bluesky post link')
+    const thread = await this.getPostThread(uri, 0)
+    const post = thread.data.thread?.post as Post | undefined
+    if (!post) throw new Error('Couldn’t find the post you’re replying to')
     return {
-      uri: response.uri,
-      cid: response.cid,
-      author: {
-        did: author.did || '',
-        handle: author.handle || '',
-        displayName: author.displayName || author.handle || '',
-      },
-      record: {
-        text,
-        createdAt: new Date().toISOString(),
-        reply: replyTo,
-      },
-      replyCount: 0,
-      repostCount: 0,
-      likeCount: 0,
-      indexedAt: new Date().toISOString(),
+      root: post.record.reply?.root ?? { uri: post.uri, cid: post.cid },
+      parent: { uri: post.uri, cid: post.cid },
     }
   }
 }

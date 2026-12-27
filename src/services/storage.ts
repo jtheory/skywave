@@ -1,13 +1,13 @@
-import { AuthState, PostData, ThreadState } from '../types'
+import { AuthState, ProjectData } from '../types'
 
 export class StorageService {
   private readonly AUTH_KEY = 'skywave_auth'
   private readonly POST_KEY = 'skywave_post'
-  private readonly THREAD_KEY = 'skywave_thread'
 
   // Auth State
   loadAuthState(): AuthState | null {
-    const stored = localStorage.getItem(this.AUTH_KEY)
+    let stored: string | null = null
+    try { stored = localStorage.getItem(this.AUTH_KEY) } catch { /* storage blocked */ }
     if (stored) {
       try {
         return JSON.parse(stored)
@@ -19,69 +19,42 @@ export class StorageService {
   }
 
   saveAuthState(authState: AuthState | null): void {
-    if (authState) {
-      localStorage.setItem(this.AUTH_KEY, JSON.stringify(authState))
-    } else {
-      localStorage.removeItem(this.AUTH_KEY)
-    }
+    try {
+      if (authState) localStorage.setItem(this.AUTH_KEY, JSON.stringify(authState))
+      else localStorage.removeItem(this.AUTH_KEY)
+    } catch { /* storage blocked */ }
   }
 
   clearAuthState(): void {
-    localStorage.removeItem(this.AUTH_KEY)
+    try { localStorage.removeItem(this.AUTH_KEY) } catch { /* storage blocked */ }
   }
 
-  // Post Data
-  loadPostData(): PostData | null {
-    const stored = localStorage.getItem(this.POST_KEY)
-    if (stored) {
-      try {
-        return JSON.parse(stored)
-      } catch (e) {
-        console.error('Failed to load post data:', e)
-      }
+  // Editor settings
+  loadProject(): Partial<ProjectData> | null {
+    try {
+      const stored = localStorage.getItem(this.POST_KEY)
+      return stored ? JSON.parse(stored) : null
+    } catch {
+      return null
     }
-    return null
   }
 
-  savePostData(data: PostData): void {
-    localStorage.setItem(this.POST_KEY, JSON.stringify(data))
-  }
-
-  clearPostData(): void {
-    localStorage.removeItem(this.POST_KEY)
-  }
-
-  // Thread State
-  loadThreadState(): ThreadState | null {
-    const stored = localStorage.getItem(this.THREAD_KEY)
-    if (stored) {
-      try {
-        const data = JSON.parse(stored)
-        return {
-          rootPost: data.rootPost || null,
-          threadPath: data.threadPath || [],
-          editingReplyTo: data.editingReplyTo || null,
-          threadUrl: data.threadUrl
-        }
-      } catch (e) {
-        console.error('Failed to load thread state:', e)
-      }
+  saveProject(data: ProjectData): void {
+    try {
+      localStorage.setItem(this.POST_KEY, JSON.stringify(data))
+    } catch {
+      // Quota exceeded (large art) - retry without the art
+      try { localStorage.setItem(this.POST_KEY, JSON.stringify({ ...data, art: undefined })) } catch { /* ignore */ }
     }
-    return null
   }
 
-  saveThreadState(state: ThreadState): void {
-    localStorage.setItem(this.THREAD_KEY, JSON.stringify(state))
-  }
-
-  clearThreadState(): void {
-    localStorage.removeItem(this.THREAD_KEY)
+  clearProject(): void {
+    try { localStorage.removeItem(this.POST_KEY) } catch { /* storage blocked */ }
   }
 
   // Clear all data
   clearAll(): void {
     this.clearAuthState()
-    this.clearPostData()
-    this.clearThreadState()
+    this.clearProject()
   }
 }

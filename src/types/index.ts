@@ -21,37 +21,18 @@ export interface Post {
     }
   }
   embed?: any
-  replyCount?: number
-  repostCount?: number
-  likeCount?: number
   indexedAt: string
 }
 
-export interface ThreadNode {
-  post: Post
-  replies?: Post[]
-  depth: number
-}
-
-export interface PostData {
+/** Editor settings persisted between visits (never the audio itself). */
+export interface ProjectData {
+  persona: 'music' | 'visual' | 'podcast'
+  templateId: string
+  aspect: string
+  title: string
+  subtitle: string
+  accent: string | null // null = auto from art
   postText: string
-  imageText: string
-  backgroundImage?: string // Base64 data URL of the background image
-  backgroundImageName?: string // Original filename for reference
-  parentPostUrl?: string // URL of the post being replied to
-}
-
-export interface ThreadState {
-  rootPost: Post | null
-  threadPath: ThreadNode[]
-  editingReplyTo: Post | null
-  threadUrl?: string
-}
-
-export interface ImageGenerationResult {
-  blob: Blob
-  dimensions: {
-    width: number
-    height: number
-  }
+  captionsSrt: string
+  art?: string // downscaled JPEG data URL
 }

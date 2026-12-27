@@ -10,12 +10,15 @@ An open-source, static web app that lets musicians and audio creators share thei
 
 ## Features
 
-- **Audio to video** — Load any audio file and generate a video with waveform visualization
-- **Custom backgrounds** — Add album art or any image as a backdrop
-- **Text overlays** — Add track info, lyrics, or captions with markdown support
-- **In-browser encoding** — FFmpeg WASM processes everything locally (private & fast)
-- **Direct Bluesky posting** — Post your video directly to Bluesky with optional caption text
-- **No backend needed** — Fully static site, works offline after first load
+- **Templates for musicians and podcasters** — Spotlight, Vinyl, Stage and Poster for tracks; Audiogram, Big Quote and Episode Card for shows
+- **Visualizers** — Winamp-style full-frame visuals: Timeline, Afterglow (feedback tunnel), Oscilloscope, Hyperspace, Kaleidoscope, Ridgeline, Flow Field, Raindrops — locked to a beat grid detected from the whole track
+- **Audio-reactive visuals** — bars, rings and ribbons driven by per-frame spectral analysis, so they hit on the beat by construction
+- **Live preview** — what you see while it plays is exactly what gets exported
+- **Captions** — auto-transcribe in the browser (Whisper), import .srt/.vtt, or paste text and let SkyWave time it; burned in word-by-word
+- **Smart clipping** — pick any range up to Bluesky's 3-minute limit, or let "Find the best part" choose the most energetic section
+- **1:1, 4:5 and 9:16** — every template adapts to each shape
+- **Fast in-browser encoding** — WebCodecs H.264 + AAC (FFmpeg WASM fallback); nothing is uploaded until you post
+- **Direct Bluesky posting** — with alt text generated from your title and transcript
 
 ## Why SkyWave?
 
@@ -30,8 +33,10 @@ Perfect for musicians sharing:
 
 ## Tech Stack
 
-- **Frontend:** Vite + TypeScript + React (or vanilla JS)
-- **Video encoding:** FFmpeg.wasm
+- **Frontend:** Vite + TypeScript (vanilla, no framework)
+- **Rendering:** Canvas 2D templates (`src/render/`) fed by per-frame audio features (`src/utils/audioFeatures.ts`)
+- **Video encoding:** WebCodecs via [mediabunny](https://mediabunny.dev); FFmpeg.wasm fallback
+- **Transcription:** transformers.js running Whisper in a Web Worker (model downloaded on first use)
 - **Bluesky API:** @atproto/api
 - **Hosting:** Netlify (or any static host)
 - **License:** AGPL-3.0
@@ -40,7 +45,7 @@ Perfect for musicians sharing:
 
 ### Prerequisites
 
-- Node.js 18+ and npm
+- [Bun](https://bun.sh) (or Node.js 20+ and npm)
 - A Bluesky account
 
 ### Installation
@@ -51,19 +56,20 @@ git clone https://github.com/yourusername/skywave.git
 cd skywave
 
 # Install dependencies
-npm install
+bun install
 
 # Start dev server
-npm run dev
+bun run dev
 ```
 
 ### Usage
 
-1. **Load audio** — Select an audio file (MP3, WAV, etc.)
-2. **Customize** — Add background image, text overlay, adjust settings
-3. **Preview** — See the waveform animation in real-time
-4. **Encode** — Generate the video (MP4, H.264, optimized for Bluesky)
-5. **Post** — Sign in with a Bluesky app password and post directly
+1. **Load audio** — drop in a track or episode (MP3, WAV, M4A, FLAC…)
+2. **Pick a template** — Music or Podcast tab
+3. **Style it** — title, subtitle, artwork, accent colour, shape
+4. **Captions** — auto-transcribe, import, or paste (recommended for speech: the feed autoplays muted)
+5. **Clip** — drag the window, or "Find the best part"
+6. **Create video, then post** — you only need to connect Bluesky (app password) at the moment you post
 
 ## Bluesky Video Limits
 
@@ -88,16 +94,15 @@ Contributions welcome! This project is in active development. Check out the [pro
 ### Development
 
 ```bash
-npm run dev          # Start dev server
-npm run build        # Build for production
-npm run preview      # Preview production build
-npm run lint         # Lint code
+bun run dev          # Start dev server
+bun run build        # Type-check and build for production
+bun run preview      # Preview production build
 ```
 
 ## Security & Privacy
 
 - **No tracking:** We don't collect analytics or user data
-- **Local processing:** Audio/video never leaves your device
+- **Local processing:** Audio/video never leaves your device until you choose to post (transcription runs locally too)
 - **App passwords:** Use dedicated Bluesky app passwords (never your main password)
 - **localStorage:** Optional credential storage (opt-in only) for convenience
 - Future: OAuth integration when atproto client-side OAuth matures

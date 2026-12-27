@@ -6,7 +6,7 @@ An open-source, static web app that lets musicians (and other audio creators) tu
 
 ## Current State
 
-**Working:** Audio file selection, optional background image, markdown text overlay, waveform with playhead generation, in-browser FFmpeg video encoding, posting to Bluesky with optional text.
+**Working:** Template studio for musicians and podcasters (audio-reactive visuals, captions, clip selection, WebCodecs export), posting to Bluesky.
 
 **Gap being filled:** No existing OSS tool does audio → visualization video → Bluesky post as a single workflow. Headliner/Wavve are paid SaaS and platform-agnostic. Bluecast is live streaming only.
 
@@ -64,16 +64,16 @@ Priority-ordered. Phase 1 ships before anything else. Phases 2–3 can interleav
 
 ### Phase 2: Core Polish
 
-- [ ] 2.1 — Visualization options — Bar visualizer, radial, spectrum analyzer (bars most popular)
-- [ ] 2.2 — Layout presets/templates — Dark minimal, album-art-focused, bold text overlay (2–3 presets)
-- [ ] 2.3 — Aspect ratio selector — Square (1:1), portrait (9:16), landscape (16:9)
-- [ ] 2.4 — Encoding UX — Progress bar, preview before post, estimated time
+- [x] 2.1 — Visualization options — Bar visualizer, radial, spectrum analyzer (bars most popular)
+- [x] 2.2 — Layout presets/templates — 4 music + 3 podcast templates
+- [x] 2.3 — Aspect ratio selector (1:1, 4:5, 9:16) — Square (1:1), portrait (9:16), landscape (16:9)
+- [x] 2.4 — Encoding UX — Progress bar, preview before post, estimated time
 - [ ] 2.5 — Error handling — Auth failures, encoding errors, file size warnings
 
 ### Phase 3: Features
 
-- [ ] 3.1 — Audio trimming — Select start/end within audio file (up to 3 min)
-- [ ] 3.2 — Caption/subtitle support — Auto-gen or manual .vtt overlay `STRETCH`
+- [x] 3.1 — Audio trimming (+ "find the best part") — Select start/end within audio file (up to 3 min)
+- [x] 3.2 — Caption/subtitle support — Auto-gen or manual .vtt overlay `STRETCH`
 - [ ] 3.3 — Batch/queue posting — Generate multiple clips from one track `STRETCH`
 - [ ] 3.4 — Shareable templates — URL-encoded preset configs `STRETCH`
 
@@ -95,6 +95,19 @@ Based on what's most popular in audiograms and music-sharing contexts:
 2. **Waveform with playhead** — already implemented. Good for showing full track structure.
 3. **Radial/circular visualizer** — eye-catching, popular with electronic/EDM creators.
 4. **Spectrum analyzer** — frequency-domain visualization. More niche but visually distinctive.
+
+### Experimental Visualization Ideas
+
+- **Swarm / murmuration** — A flock of tiny particles (bee swarm or bird murmuration) drifting around the frame using boids-style flocking (separation / alignment / cohesion). Audio drives it in one of two ways:
+  - *Jounce:* amplitude/beats kick the swarm, adding turbulence or bursts of speed.
+  - *Attractor hot spots:* audio shifts invisible attractor points the agents tend towards. They keep swarming but loosely hint at shapes, letters or faces (e.g. attractors sampled from an image or glyph outline).
+- **Ant swarm variant** — Same idea with different physics: ground-bound, trail-following and pheromone-like paths instead of free flight. Could trace shapes more literally as ants converge on trails.
+- **Oscilloscope → single-line art** — The Oscilloscope's trace already reads like continuous-line drawing. On certain hits it snaps for a moment into an elegant one-line drawing (a portrait, a hand, a bird), then dissolves back into the live waveform.
+  - *Trigger: the drum hits themselves.* On a clean, repeating kick (e.g. the bass drum in "Sleeping on the Blacktop"), the scope already snaps into nearly the same shape on every hit. That makes those hits the natural moments to show a drawing: the figure the hit makes is replaced by a picture. Detect a hit from the kick onset, and recognise a repeating hit by comparing the scope's shape at the onset with recent hits (the averaging mode makes this shape stable). Similar hits get the same drawing, so a recurring drum becomes a recurring motif; a new pattern (a fill, a new section) can bring a new drawing. Fall back to downbeats on the beat grid when there's no clean kick.
+  - *Drawings:* a large curated library of single-stroke line drawings, grouped by theme. The user picks a theme, never individual drawings; which drawing appears is chosen deterministically from the theme (seeded by the track and the hit pattern). Each drawing is stored as one ordered polyline, resampled to the scope's point count so the two blend point by point.
+  - *Morph:* blend the scope points toward the drawing with a short envelope on the hit (snap in with the transient, hold briefly, release over the decay). The live waveform keeps wobbling the line so it still feels audio-driven. Everything is a pure function of the frame, so preview == export.
+  - *Open:* sourcing and licensing the curated set (and a tool to turn line art into an ordered single stroke); how many hits get a drawing so it stays a surprise rather than a slideshow; how similar two hits must be to count as "the same".
+- Implementation notes: needs deterministic per-frame simulation (seeded RNG, fixed timestep) so the FFmpeg render matches the preview. Per-frame audio features (RMS, onset, band energies) would feed the forces.
 
 ### Template Ideas
 
