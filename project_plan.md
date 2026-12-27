@@ -96,6 +96,14 @@ Based on what's most popular in audiograms and music-sharing contexts:
 3. **Radial/circular visualizer** — eye-catching, popular with electronic/EDM creators.
 4. **Spectrum analyzer** — frequency-domain visualization. More niche but visually distinctive.
 
+### Experimental Visualization Ideas
+
+- **Swarm / murmuration** — A flock of tiny particles (bee swarm or bird murmuration) drifting around the frame using boids-style flocking (separation / alignment / cohesion). Audio drives it in one of two ways:
+  - *Jounce:* amplitude/beats kick the swarm, adding turbulence or bursts of speed.
+  - *Attractor hot spots:* audio shifts invisible attractor points the agents tend towards. They keep swarming but loosely hint at shapes, letters or faces (e.g. attractors sampled from an image or glyph outline).
+- **Ant swarm variant** — Same idea with different physics: ground-bound, trail-following and pheromone-like paths instead of free flight. Could trace shapes more literally as ants converge on trails.
+- Implementation notes: needs deterministic per-frame simulation (seeded RNG, fixed timestep) so the FFmpeg render matches the preview. Per-frame audio features (RMS, onset, band energies) would feed the forces.
+
 ### Template Ideas
 
 - **Dark Minimal:** Black bg, white/blue waveform, small text. Works for any genre.
