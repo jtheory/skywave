@@ -273,11 +273,13 @@ export const VISUALIZERS: Template[] = [
       const { W, H, u, ctx: g } = k;
       g.fillStyle = '#000';
       g.fillRect(0, 0, W, H);
-      g.globalAlpha = 0.74;
+      // Busy mixes get scope averaging (a clean, morphing loop) and a shorter
+      // phosphor trail so successive shapes don't pile up into a scribble.
+      const N = 700, D = 26;
+      const wave = Float32Array.from(s.scope(N + D, 48, 320, 1));
+      g.globalAlpha = 0.74 - 0.24 * s.scopeMix();
       g.drawImage(prev, 0, 0);
       g.globalAlpha = 1;
-      const N = 700, D = 26;
-      const wave = Float32Array.from(s.scope(N + D, 48, 320));
       const cx = W / 2, cy = k.portrait ? H * 0.44 : H * 0.46;
       const R = k.short * 0.3 * (1 + 0.08 * s.pulse);
       const hue = hueOf(k.accent);

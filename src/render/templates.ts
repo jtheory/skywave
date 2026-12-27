@@ -56,7 +56,10 @@ export interface FrameState {
   /** Raw (unsmoothed) band levels `ago` frames before this one. */
   history(ago: number): Float32Array;
   /** n waveform samples around this frame, trigger-aligned, auto-gained to roughly -1..1; optional low-pass for smooth curves. */
-  scope(n: number, ms?: number, lowpassHz?: number): Float32Array;
+  /** `clean` 0..1: averaging mode that tidies busy mixes (see Engine.scope). */
+  scope(n: number, ms?: number, lowpassHz?: number, clean?: number): Float32Array;
+  /** How much averaging the last scope() call applied (0 = raw, 1 = fully averaged). */
+  scopeMix(): number;
   /** Persistent feedback buffer for templates with fx(); null otherwise. */
   memory: HTMLCanvasElement | null;
 }

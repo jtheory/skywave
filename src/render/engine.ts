@@ -47,6 +47,9 @@ export class Engine {
   private memKey = '';
   private lastState: FrameState | null = null;
   private scopeBuf = new Float32Array(0);
+  private scopeSig = new Float32Array(0);
+  private scopeCyc = new Float32Array(0);
+  private scopeMixVal = 0;
 
   /**
    * @param exact  true (export): every frame is reproduced exactly, however it
@@ -245,10 +248,20 @@ export class Engine {
     return { pos: i + phase, idx: i, phase, period: b1 - b0 };
   }
 
-  /** Trigger-aligned, auto-gained waveform snapshot for oscilloscope templates. */
-  private scope(src: number, n: number, ms: number, lowpassHz = 0): Float32Array {
+  /**
+   * Trigger-aligned, auto-gained waveform snapshot for oscilloscope templates.
+   *
+   * `clean` (0..1) enables scope "averaging mode" for busy mixes: the dominant
+   * period of the low-passed signal is found by autocorrelation and the
+   * cycles in ~160ms are averaged in sync, so drums and clutter cancel while the bass /
+   * tonal shape survives. It is blended in only as the signal gets less
+   * periodic (sparse, tonal music is left as-is). Pure function of the frame,
+   * so preview == export.
+   */
+  private scope(src: number, n: number, ms: number, lowpassHz = 0, clean = 0): Float32Array {
     if (this.scopeBuf.length !== n) this.scopeBuf = new Float32Array(n);
     const out = this.scopeBuf;
+    this.scopeMixVal = 0;
     const { samples, sampleRate } = this.features;
     if (!samples || !sampleRate) { out.fill(0); return out; }
     const win = Math.max(n, Math.round((sampleRate * ms) / 1000));
@@ -259,29 +272,91 @@ export class Engine {
       if (samples[i] <= 0 && samples[i + 1] > 0) { start = i; break; }
     }
     start = Math.max(0, Math.min(samples.length - win - 1, start));
-    let peak = 0;
+
+    // Low-passed (or raw) signal from `start`, long enough for averaging
+    const avgSpan = clean > 0 && lowpassHz > 0 ? Math.round(sampleRate * 0.16) : 0;
+    const maxLag = Math.round(sampleRate / 45);
+    const acfSpan = avgSpan ? Math.round(sampleRate * 0.12) + maxLag + 16 : 0;
+    const len = Math.max(0, Math.min(samples.length - start, Math.max(win, avgSpan + maxLag, acfSpan) + 2));
+    if (this.scopeSig.length < len) this.scopeSig = new Float32Array(len);
+    const y = this.scopeSig;
     if (lowpassHz > 0) {
       // One-pole low-pass (two passes) so scope figures draw smooth curves
       const a = 1 - Math.exp((-2 * Math.PI * lowpassHz) / sampleRate);
       const pre = Math.min(start, 512);
-      let y1 = 0, y2 = 0, next = 0;
-      for (let j = start - pre, i = 0; j < start + win && i < n; j++) {
+      let y1 = 0, y2 = 0;
+      for (let j = start - pre; j < start + len; j++) {
         y1 += a * ((samples[j] || 0) - y1);
         y2 += a * (y1 - y2);
-        if (j >= start && j - start >= next) {
-          out[i] = y2;
-          peak = Math.max(peak, Math.abs(y2));
-          i++;
-          next = Math.floor((i / n) * win);
-        }
+        if (j >= start) y[j - start] = y2;
       }
     } else {
-      for (let i = 0; i < n; i++) {
-        const v = samples[start + Math.floor((i / n) * win)] || 0;
-        out[i] = v;
-        peak = Math.max(peak, Math.abs(v));
+      for (let j = 0; j < len; j++) y[j] = samples[start + j] || 0;
+    }
+    const at = (t: number) => {
+      const i = Math.floor(t), f = t - i;
+      return i + 1 < len ? y[i] + (y[i + 1] - y[i]) * f : y[Math.min(i, len - 1)] || 0;
+    };
+
+    // Averaging mode
+    let w = 0, period = 0;
+    if (avgSpan > 0 && len >= avgSpan + maxLag) {
+      const dec = Math.max(1, Math.round(sampleRate / 5500));
+      const W = Math.floor(Math.round(sampleRate * 0.12) / dec);
+      const lo = Math.max(2, Math.floor(sampleRate / 400 / dec)), hi = Math.floor(maxLag / dec);
+      if ((W + hi) * dec < len) {
+        let e0 = 0;
+        for (let i = 0; i < W; i++) e0 += y[i * dec] * y[i * dec];
+        const acf = new Float32Array(hi + 2);
+        let best = 0, bestLag = 0;
+        for (let l = lo - 1; l <= hi + 1; l++) {
+          let c = 0, el = 0;
+          for (let i = 0; i < W; i++) {
+            const v = y[(i + l) * dec];
+            c += y[i * dec] * v;
+            el += v * v;
+          }
+          acf[l] = e0 > 1e-12 && el > 1e-12 ? c / Math.sqrt(e0 * el) : 0;
+        }
+        for (let l = lo; l <= hi; l++) {
+          if (acf[l] > best && acf[l] >= acf[l - 1] && acf[l] >= acf[l + 1]) { best = acf[l]; bestLag = l; }
+        }
+        if (bestLag) {
+          const d = acf[bestLag - 1] - 2 * acf[bestLag] + acf[bestLag + 1];
+          const off = d < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (acf[bestLag - 1] - acf[bestLag + 1])) / d)) : 0;
+          period = (bestLag + off) * dec;
+          // Fully periodic (r >~ 0.92) -> untouched; noisy (r <~ 0.6) -> averaged
+          const x = Math.max(0, Math.min(1, (0.92 - best) / (0.92 - 0.6)));
+          w = clean * x * x * (3 - 2 * x);
+        }
       }
     }
+    this.scopeMixVal = w;
+    const P = Math.ceil(period);
+    if (w > 0 && P > 1) {
+      const K = Math.max(1, Math.floor(avgSpan / period));
+      if (this.scopeCyc.length < P) this.scopeCyc = new Float32Array(P);
+      const cyc = this.scopeCyc;
+      for (let j = 0; j < P; j++) {
+        const ph = (j / P) * period;
+        let acc = 0;
+        for (let k = 0; k < K; k++) acc += at(ph + k * period);
+        cyc[j] = acc / K;
+      }
+      const cycAt = (t: number) => {
+        const u = ((t % period) / period) * P;
+        const i = Math.floor(u), f = u - i;
+        return cyc[i % P] + (cyc[(i + 1) % P] - cyc[i % P]) * f;
+      };
+      for (let i = 0; i < n; i++) {
+        const t = (i / n) * win;
+        out[i] = (1 - w) * at(t) + w * cycAt(t);
+      }
+    } else {
+      for (let i = 0; i < n; i++) out[i] = at(Math.floor((i / n) * win));
+    }
+    let peak = 0;
+    for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(out[i]));
     // Auto-gain, but keep quiet passages visibly smaller than loud ones
     const gain = (0.55 + 0.45 * (this.features.rms[src] || 0)) / Math.max(0.05, peak);
     for (let i = 0; i < n; i++) out[i] *= gain;
@@ -336,7 +411,8 @@ export class Engine {
       kicks,
       ...beatInfo,
       history: (ago: number) => this.features.bands[Math.max(0, src - Math.max(0, Math.round(ago)))],
-      scope: (n: number, ms = 40, lowpassHz = 0) => this.scope(src, n, ms, lowpassHz),
+      scope: (n: number, ms = 40, lowpassHz = 0, clean = 0) => this.scope(src, n, ms, lowpassHz, clean),
+      scopeMix: () => this.scopeMixVal,
       memory: this.mem ? this.mem[0] : null,
     };
   }
