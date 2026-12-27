@@ -34,3 +34,25 @@
 ## Current Focus
 
 Phase 1 (Branding & Identity) and Phase 2 (Core Polish) — see project_plan.md for full roadmap.
+
+## In-browser ffmpeg (fallback encoder) — production checks
+
+ffmpeg.wasm is only the fallback now (WebCodecs is the main encoder). The
+risks noted earlier for this setup are resolved; keep it that way:
+
+- **ESM core, not UMD.** `@ffmpeg/ffmpeg` 0.12 starts a module worker; the
+  core is imported as `@ffmpeg/core?url` / `@ffmpeg/core/wasm?url`, which
+  resolve to `dist/esm`. Verified on a production build (`vite preview`).
+- **No COOP/COEP needed.** The single-threaded core doesn't use
+  SharedArrayBuffer, so the host needs no special headers.
+- **No stale caches.** Vite fingerprints the core files (`ffmpeg-core-<hash>`);
+  nothing lives in `public/ffmpeg/` any more.
+- No `ffmpeg-core.worker.js`: that belongs to the multi-threaded core.
+
+## Visualization R&D
+
+`viz-dev.html` (open via the dev server at `/viz-dev.html`) is a standalone
+harness for exploring audio-reactive models with live sliders: Flow Field,
+Physarum v2, Metaballs, Radial Burst, Raindrops, plus a tempo/phase beat
+tracker. Winners get ported into `src/render/` as templates, which must be
+deterministic per frame (seeded RNG, warm-up) so preview == export.
