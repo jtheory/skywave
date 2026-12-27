@@ -117,6 +117,7 @@ class SkyWaveApp {
           <h2><span class="num">2</span>Template</h2>
           <div class="tabs" role="tablist">
             <button type="button" class="tab" data-persona="music" role="tab">Music</button>
+            <button type="button" class="tab" data-persona="visual" role="tab">Visualizer</button>
             <button type="button" class="tab" data-persona="podcast" role="tab">Podcast</button>
           </div>
           <div id="template-grid" class="template-grid"></div>
@@ -296,7 +297,7 @@ class SkyWaveApp {
 
   private accent(): string {
     if (this.accentOverride) return this.accentOverride
-    return this.art ? accentFromImage(this.art) : this.persona === 'podcast' ? '#fbbf24' : '#38bdf8'
+    return this.art ? accentFromImage(this.art) : this.persona === 'podcast' ? '#fbbf24' : this.persona === 'visual' ? '#a78bfa' : '#38bdf8'
   }
 
   /** Something visual changed: update preview + thumbnails, mark export stale. */
@@ -534,7 +535,7 @@ class SkyWaveApp {
     // Sensible default clip: whole thing if short, else the best 30s (music)
     // or the first minute (podcast - the user will want to pick their quote).
     if (dur <= 60) this.clip = { start: 0, length: dur }
-    else if (this.persona === 'music') this.clip = { start: findBestSection(this.features!, 30), length: 30 }
+    else if (this.persona !== 'podcast') this.clip = { start: findBestSection(this.features!, 30), length: 30 }
     else this.clip = { start: 0, length: 60 }
 
     // Drop captions that belonged to a different file
@@ -868,7 +869,7 @@ class SkyWaveApp {
   private restoreProject(): void {
     const d = this.storage.loadProject()
     if (!d) return
-    if (d.persona === 'music' || d.persona === 'podcast') this.persona = d.persona
+    if (d.persona === 'music' || d.persona === 'visual' || d.persona === 'podcast') this.persona = d.persona
     if (d.templateId) this.template = getTemplate(d.templateId)
     if (d.aspect && d.aspect in ASPECTS) this.aspect = d.aspect as Aspect
     this.accentOverride = d.accent ?? null

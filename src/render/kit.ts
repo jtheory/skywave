@@ -95,7 +95,7 @@ export class Kit {
 
   // ---------- album art ----------
 
-  private size(img: CanvasImageSource): { w: number; h: number } {
+  size(img: CanvasImageSource): { w: number; h: number } {
     const anyImg = img as { width: number; height: number };
     return { w: anyImg.width, h: anyImg.height };
   }

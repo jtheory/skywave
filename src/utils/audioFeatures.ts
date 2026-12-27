@@ -19,6 +19,9 @@ export interface FrameFeatures {
   kick: Float32Array;
   frameCount: number;
   fps: number;
+  /** Raw mono-ish samples (a reference to the decoded audio, not a copy) for scopes. */
+  samples?: Float32Array;
+  sampleRate?: number;
   duration: number;
 }
 
@@ -158,7 +161,7 @@ export function extractFrameFeatures(
     for (let f = 0; f < frameCount; f++) bands[f][b] = Math.min(1, Math.max(0, (bands[f][b] - lo) / range));
   }
 
-  return { bands, rms, onset, kick, frameCount, fps, duration: buffer.duration };
+  return { bands, rms, onset, kick, frameCount, fps, duration: buffer.duration, samples: buffer.getChannelData(0), sampleRate: sr };
 }
 
 /**
@@ -236,7 +239,18 @@ export function demoFeatures(seconds = 8, fps = 30, bandCount = 32): FrameFeatur
     }
     bands.push(b);
   }
-  return { bands, rms, onset, kick, frameCount, fps, duration: seconds };
+  // A small synthetic signal for scope-style thumbnails: kick + bass + chord.
+  const sampleRate = 11025;
+  const samples = new Float32Array(seconds * sampleRate);
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / sampleRate;
+    const bp = (t * 2) % 1;
+    const kickS = Math.sin(2 * Math.PI * (50 * bp + 60) * bp) * Math.exp(-bp * 9);
+    const bass = 0.35 * Math.sin(2 * Math.PI * 55 * t) * (0.6 + 0.4 * Math.sin(t * 1.3));
+    const chord = 0.18 * (Math.sin(2 * Math.PI * 220 * t) + Math.sin(2 * Math.PI * 277 * t + 1) + Math.sin(2 * Math.PI * 330 * t + 2));
+    samples[i] = 0.6 * kickS + bass + chord * (0.5 + 0.5 * Math.sin(t * 0.7));
+  }
+  return { bands, rms, onset, kick, frameCount, fps, duration: seconds, samples, sampleRate };
 }
 
 /** Decode an audio file to an AudioBuffer. */

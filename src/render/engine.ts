@@ -22,7 +22,12 @@ export interface SceneConfig {
   clipLength: number;  // seconds
 }
 
-const WARMUP_FRAMES = 24;
+/** Smoothing state converges to <1% of its seed within this many frames. */
+const WARMUP_FRAMES = 60;
+/** Feedback trails fade to invisible well within this many frames. */
+const FX_WARMUP_FRAMES = 60;
+/** Small forward jumps (dropped preview frames) are stepped through rather than re-warmed. */
+const CATCHUP_FRAMES = 10;
 
 export class Engine {
   private smooth!: Smoother;
@@ -33,10 +38,18 @@ export class Engine {
   private blurred: HTMLCanvasElement | null = null;
   private blurKey = '';
   private overview = new Float32Array(0);
+  private overviewHi = new Float32Array(0);
   private overviewKey = '';
+  private driveArr = new Float32Array(0);
+  private beatArr = new Int32Array(0);
+  private mem: [HTMLCanvasElement, HTMLCanvasElement] | null = null;
+  private memKey = '';
+  private lastState: FrameState | null = null;
+  private scopeBuf = new Float32Array(0);
 
   constructor(private features: FrameFeatures, private cfg: SceneConfig) {
     this.resetState();
+    this.computeClocks();
   }
 
   get config(): SceneConfig { return this.cfg; }
@@ -44,15 +57,34 @@ export class Engine {
   get fps(): number { return this.features.fps; }
 
   update(patch: Partial<SceneConfig>): void {
+    const prev = this.cfg;
     this.cfg = { ...this.cfg, ...patch };
-    this.lastFrame = -999; // force a warm-up on next render
+    const structural = (['template', 'width', 'height', 'art', 'accent', 'clipStart', 'clipLength'] as const)
+      .some((key) => this.cfg[key] !== prev[key]);
+    if (structural) {
+      this.lastFrame = -999; // force a warm-up on next render
+      this.lastState = null;
+    } else if (this.lastState) {
+      // Text/caption edits don't touch motion or feedback state: just repaint
+      const s = this.lastState;
+      const clipEnd = this.cfg.clipStart + this.cfg.clipLength;
+      this.lastState = {
+        ...s,
+        title: this.cfg.title,
+        subtitle: this.cfg.subtitle,
+        cue: activeCue(this.cfg.captions, s.time),
+        hasCaptions: this.cfg.captions.some((c) => c.end > this.cfg.clipStart && c.start < clipEnd),
+      };
+    }
   }
 
   setFeatures(features: FrameFeatures): void {
     this.features = features;
     this.overviewKey = '';
+    this.computeClocks();
     this.resetState();
     this.lastFrame = -999;
+    this.lastState = null;
   }
 
   private resetState() {
@@ -61,6 +93,21 @@ export class Engine {
     this.avg = new Float32Array(n);
     this.punchBuf = new Float32Array(n);
     this.pulse = 0;
+  }
+
+  /** Prefix sums so music-driven motion is a pure function of the frame number. */
+  private computeClocks() {
+    const { frameCount, rms, kick, fps } = this.features;
+    this.driveArr = new Float32Array(frameCount);
+    this.beatArr = new Int32Array(frameCount);
+    let d = 0, b = 0;
+    for (let f = 0; f < frameCount; f++) {
+      d += (0.3 + rms[f] + 1.2 * kick[f]) / fps;
+      const isBeat = kick[f] > 0.5 && (f === 0 || kick[f - 1] <= 0.5);
+      if (isBeat) b++;
+      this.driveArr[f] = d;
+      this.beatArr[f] = b;
+    }
   }
 
   /** Adaptive contrast: each band relative to its own recent average, so hits stand out. */
@@ -128,43 +175,107 @@ export class Engine {
     const key = `${this.cfg.clipStart}:${this.cfg.clipLength}`;
     if (key === this.overviewKey) return;
     this.overviewKey = key;
-    const n = 64;
-    const out = new Float32Array(n);
-    const f0 = Math.round(this.cfg.clipStart * this.features.fps);
-    const len = this.frameCount;
-    for (let i = 0; i < n; i++) {
-      let peak = 0;
-      const a = f0 + Math.floor((i / n) * len), b = f0 + Math.floor(((i + 1) / n) * len);
-      for (let f = a; f < Math.max(a + 1, b); f++) peak = Math.max(peak, this.features.rms[Math.min(f, this.features.frameCount - 1)] || 0);
-      out[i] = peak;
-    }
-    const max = Math.max(...out) || 1;
-    for (let i = 0; i < n; i++) out[i] = Math.pow(out[i] / max, 0.8);
-    this.overview = out;
+    const build = (n: number) => {
+      const out = new Float32Array(n);
+      const f0 = Math.round(this.cfg.clipStart * this.features.fps);
+      const len = this.frameCount;
+      for (let i = 0; i < n; i++) {
+        let peak = 0;
+        const a = f0 + Math.floor((i / n) * len), b = f0 + Math.floor(((i + 1) / n) * len);
+        for (let f = a; f < Math.max(a + 1, b); f++) peak = Math.max(peak, this.features.rms[Math.min(f, this.features.frameCount - 1)] || 0);
+        out[i] = peak;
+      }
+      let max = 0;
+      for (let i = 0; i < n; i++) max = Math.max(max, out[i]);
+      for (let i = 0; i < n; i++) out[i] = Math.pow(out[i] / (max || 1), 0.8);
+      return out;
+    };
+    this.overview = build(64);
+    this.overviewHi = build(160);
   }
 
-  render(ctx: CanvasRenderingContext2D, clipFrame: number): void {
-    const frame = Math.max(0, Math.min(this.frameCount - 1, clipFrame));
-    if (frame !== this.lastFrame + 1) {
-      // Seeking: rebuild smoothing state from the frames just before, so a
-      // seek shows the same image the sequential export will produce.
-      this.resetState();
-      for (let f = Math.max(0, frame - WARMUP_FRAMES); f < frame; f++) this.step(f);
+  /** Two canvases the size of the output, for templates with an fx() pass. */
+  private ensureMemory(): [HTMLCanvasElement, HTMLCanvasElement] | null {
+    if (!this.cfg.template.fx) { this.mem = null; this.memKey = ''; return null; }
+    const key = `${this.cfg.template.id}:${this.cfg.width}x${this.cfg.height}`;
+    if (key !== this.memKey || !this.mem) {
+      this.memKey = key;
+      const mk = () => {
+        const c = document.createElement('canvas');
+        c.width = this.cfg.width; c.height = this.cfg.height;
+        return c;
+      };
+      this.mem = [mk(), mk()];
     }
-    const bands = this.step(frame);
-    this.lastFrame = frame;
-    this.ensureBlur();
-    this.ensureOverview();
+    return this.mem;
+  }
 
+  private clearMemory() {
+    if (!this.mem) return;
+    for (const c of this.mem) {
+      const g = c.getContext('2d')!;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = 'source-over';
+      g.fillStyle = '#000';
+      g.fillRect(0, 0, c.width, c.height);
+    }
+  }
+
+  /** Trigger-aligned, auto-gained waveform snapshot for oscilloscope templates. */
+  private scope(src: number, n: number, ms: number, lowpassHz = 0): Float32Array {
+    if (this.scopeBuf.length !== n) this.scopeBuf = new Float32Array(n);
+    const out = this.scopeBuf;
+    const { samples, sampleRate } = this.features;
+    if (!samples || !sampleRate) { out.fill(0); return out; }
+    const win = Math.max(n, Math.round((sampleRate * ms) / 1000));
+    let start = Math.round((src / this.features.fps) * sampleRate);
+    // Trigger on a rising zero crossing so the trace holds still like a real scope
+    const searchEnd = Math.min(samples.length - win - 1, start + Math.round(win / 2));
+    for (let i = start; i < searchEnd; i++) {
+      if (samples[i] <= 0 && samples[i + 1] > 0) { start = i; break; }
+    }
+    start = Math.max(0, Math.min(samples.length - win - 1, start));
+    let peak = 0;
+    if (lowpassHz > 0) {
+      // One-pole low-pass (two passes) so scope figures draw smooth curves
+      const a = 1 - Math.exp((-2 * Math.PI * lowpassHz) / sampleRate);
+      const pre = Math.min(start, 512);
+      let y1 = 0, y2 = 0, next = 0;
+      for (let j = start - pre, i = 0; j < start + win && i < n; j++) {
+        y1 += a * ((samples[j] || 0) - y1);
+        y2 += a * (y1 - y2);
+        if (j >= start && j - start >= next) {
+          out[i] = y2;
+          peak = Math.max(peak, Math.abs(y2));
+          i++;
+          next = Math.floor((i / n) * win);
+        }
+      }
+    } else {
+      for (let i = 0; i < n; i++) {
+        const v = samples[start + Math.floor((i / n) * win)] || 0;
+        out[i] = v;
+        peak = Math.max(peak, Math.abs(v));
+      }
+    }
+    // Auto-gain, but keep quiet passages visibly smaller than loud ones
+    const gain = (0.55 + 0.45 * (this.features.rms[src] || 0)) / Math.max(0.05, peak);
+    for (let i = 0; i < n; i++) out[i] *= gain;
+    return out;
+  }
+
+  private makeState(frame: number, bands: Float32Array): FrameState {
     const src = this.sourceFrame(frame);
+    const f0 = this.sourceFrame(0);
     const t = frame / this.features.fps;
     const time = this.cfg.clipStart + t;
     const clipEnd = this.cfg.clipStart + this.cfg.clipLength;
     let level = 0;
     for (let i = 0; i < bands.length; i++) level += bands[i];
     level /= bands.length;
-
-    const state: FrameState = {
+    const fc = this.features.frameCount;
+    return {
       t,
       time,
       progress: frame / Math.max(1, this.frameCount - 1),
@@ -175,9 +286,58 @@ export class Engine {
       cue: activeCue(this.cfg.captions, time),
       hasCaptions: this.cfg.captions.some((c) => c.end > this.cfg.clipStart && c.start < clipEnd),
       overview: this.overview,
+      overviewHi: this.overviewHi,
       title: this.cfg.title,
       subtitle: this.cfg.subtitle,
+      drive: src >= f0 ? this.driveArr[src] - this.driveArr[f0] : this.driveArr[src] + (this.driveArr[fc - 1] - this.driveArr[f0]),
+      beats: src >= f0 ? this.beatArr[src] - this.beatArr[f0] : this.beatArr[src] + (this.beatArr[fc - 1] - this.beatArr[f0]),
+      history: (ago: number) => this.features.bands[Math.max(0, src - Math.max(0, Math.round(ago)))],
+      scope: (n: number, ms = 40, lowpassHz = 0) => this.scope(src, n, ms, lowpassHz),
+      memory: this.mem ? this.mem[0] : null,
     };
+  }
+
+  /** Advance smoothing and, for fx templates, the feedback buffer by one frame. */
+  private advance(frame: number): FrameState {
+    const bands = this.step(frame);
+    const state = this.makeState(frame, bands);
+    const tpl = this.cfg.template;
+    if (tpl.fx && this.mem) {
+      // Ping-pong: draw the new frame into the back buffer, reading the front
+      const [front, back] = this.mem;
+      const g = back.getContext('2d')!;
+      g.save();
+      tpl.fx(new Kit(g, this.cfg.width, this.cfg.height, this.cfg.accent, this.cfg.art, this.blurred, this.cfg.title), state, front);
+      g.restore();
+      this.mem = [back, front];
+      state.memory = back;
+    }
+    return state;
+  }
+
+  render(ctx: CanvasRenderingContext2D, clipFrame: number): void {
+    const frame = Math.max(0, Math.min(this.frameCount - 1, clipFrame));
+    this.ensureBlur();
+    this.ensureOverview();
+    const hadMem = !!this.mem;
+    const mem = this.ensureMemory();
+    let state: FrameState;
+    if (frame === this.lastFrame && this.lastState && (hadMem || !mem)) {
+      state = this.lastState; // repaint the same frame without advancing state
+    } else if (frame > this.lastFrame && frame - this.lastFrame <= CATCHUP_FRAMES && (hadMem || !mem)) {
+      for (let f = this.lastFrame + 1; f < frame; f++) this.advance(f);
+      state = this.advance(frame);
+    } else {
+      // Seeking: rebuild smoothing (and feedback) state from the frames just
+      // before, so a seek shows the same image the sequential export produces.
+      this.resetState();
+      this.clearMemory();
+      const warm = mem ? FX_WARMUP_FRAMES : WARMUP_FRAMES;
+      for (let f = Math.max(0, frame - warm); f < frame; f++) this.advance(f);
+      state = this.advance(frame);
+    }
+    this.lastFrame = frame;
+    this.lastState = state;
     const kit = new Kit(ctx, this.cfg.width, this.cfg.height, this.cfg.accent, this.cfg.art, this.blurred, this.cfg.title);
     ctx.save();
     this.cfg.template.draw(kit, state);

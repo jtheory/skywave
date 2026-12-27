@@ -26,7 +26,7 @@ export interface Post {
 
 /** Editor settings persisted between visits (never the audio itself). */
 export interface ProjectData {
-  persona: 'music' | 'podcast'
+  persona: 'music' | 'visual' | 'podcast'
   templateId: string
   aspect: string
   title: string

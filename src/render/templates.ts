@@ -9,8 +9,9 @@
 import type { Cue } from '../utils/captions';
 import { adjust } from './color';
 import type { Kit } from './kit';
+import { VISUALIZERS } from './visualizers';
 
-export type Persona = 'music' | 'podcast';
+export type Persona = 'music' | 'visual' | 'podcast';
 export type Aspect = '1:1' | '4:5' | '9:16';
 
 export const ASPECTS: Record<Aspect, { w: number; h: number; label: string }> = {
@@ -29,9 +30,20 @@ export interface FrameState {
   energy: number;       // loudness 0-1
   cue: Cue | null;      // caption on screen now
   hasCaptions: boolean; // any captions in this clip at all
-  overview: Float32Array; // whole-clip loudness, for clip waveforms
+  overview: Float32Array; // whole-clip loudness, for clip waveforms (64 bars)
+  overviewHi: Float32Array; // same, 160 bars
   title: string;
   subtitle: string;
+  /** Music-driven clock: advances faster when the track is loud and on kicks. Deterministic per frame. */
+  drive: number;
+  /** Number of kicks since the clip started. */
+  beats: number;
+  /** Raw (unsmoothed) band levels `ago` frames before this one. */
+  history(ago: number): Float32Array;
+  /** n waveform samples around this frame, trigger-aligned, auto-gained to roughly -1..1; optional low-pass for smooth curves. */
+  scope(n: number, ms?: number, lowpassHz?: number): Float32Array;
+  /** Persistent feedback buffer for templates with fx(); null otherwise. */
+  memory: HTMLCanvasElement | null;
 }
 
 export interface Template {
@@ -42,6 +54,13 @@ export interface Template {
   aspect: Aspect;          // recommended default
   captions: 'yes' | 'optional';
   draw(k: Kit, s: FrameState): void;
+  /**
+   * Optional stateful pass (MilkDrop-style feedback). Called once per frame,
+   * including warm-up frames after a seek, with a Kit that draws into the
+   * template's memory buffer; `prev` holds the previous frame's buffer.
+   * Must depend only on (prev, s) so preview and export match.
+   */
+  fx?(k: Kit, s: FrameState, prev: HTMLCanvasElement): void;
 }
 
 export const TEMPLATES: Template[] = [
@@ -144,6 +163,9 @@ export const TEMPLATES: Template[] = [
       k.progressBar(s.progress, H - 6 * u, 6 * u);
     },
   },
+
+  // ------------------------------------------- visualizer (visualizers.ts)
+  ...VISUALIZERS,
 
   // ---------------------------------------------------------------- podcast
   {

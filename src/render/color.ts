@@ -72,3 +72,13 @@ export function accentFromImage(img: CanvasImageSource): string {
   const [, s, l] = rgbToHsl(...hexToRgb(hex));
   return adjust(hex, { s: Math.max(s, 0.6), l: Math.max(0.62, Math.min(l, 0.75)) });
 }
+
+/** Hue (0-360) of a hex colour, for templates that cycle colour around the accent. */
+export function hueOf(hex: string): number {
+  const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  if (d === 0) return 0;
+  let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h *= 60;
+  return h < 0 ? h + 360 : h;
+}
