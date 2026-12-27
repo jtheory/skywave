@@ -35,7 +35,7 @@ export async function transcribe(buffer: AudioBuffer, start: number, length: num
       } else if (m.type === 'status') {
         onProgress(m.message);
       } else if (m.type === 'result') {
-        resolve((m.words as Word[]).map((w) => ({ ...w, start: w.start + start, end: w.end + start })));
+        resolve(dedupeWords(m.words as Word[]).map((w) => ({ ...w, start: w.start + start, end: w.end + start })));
       } else if (m.type === 'error') {
         reject(new Error(m.message));
       }
@@ -43,4 +43,27 @@ export async function transcribe(buffer: AudioBuffer, start: number, length: num
     worker!.onerror = (e) => reject(new Error(e.message || 'Transcription worker failed'));
     worker!.postMessage({ audio, language }, [audio.buffer]);
   });
+}
+
+/**
+ * Whisper runs in 30s windows that overlap by 5s, and where they overlap the
+ * same words can come back twice with near-identical times. Drop a word if it
+ * repeats a recently kept word's text within 0.3s (real repetition like
+ * "no, no" is spaced further apart than that). Words arrive in window order,
+ * and a later window has more context for the overlap, so its copy wins
+ * (e.g. its punctuation: "died," rather than a premature "died.").
+ */
+export function dedupeWords(words: Word[]): Word[] {
+  const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+  const out: Word[] = [];
+  for (const w of words) {
+    const n = norm(w.text);
+    let dup = -1;
+    for (let i = out.length - 1; i >= 0 && i >= out.length - 40; i--) {
+      if (Math.abs(out[i].start - w.start) < 0.3 && norm(out[i].text) === n) { dup = i; break; }
+    }
+    if (dup >= 0) out[dup] = w;
+    else out.push(w);
+  }
+  return out.sort((a, b) => a.start - b.start);
 }

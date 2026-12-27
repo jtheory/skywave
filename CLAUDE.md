@@ -13,6 +13,7 @@
 ### Architecture
 - Static web app (Vite + TypeScript)
 - `src/utils/audioFeatures.ts` — per-frame band levels / onsets / kick; best-section finder
+- `src/utils/beatTrack.ts` — offline beat grid (tempo + DP beat tracking, downbeats, confidence)
 - `src/render/` — `kit.ts` drawing primitives, `templates.ts` (one draw() per template), `visualizers.ts` (full-frame visualizers, some with an fx() feedback pass), `engine.ts` (smoothing, feedback buffers, warm-up so preview == export)
 - `src/utils/videoExport.ts` — WebCodecs/mediabunny export, FFmpeg fallback (`ffmpegCore.ts`)
 - `src/utils/captions.ts` + `src/workers/transcribe.worker.ts` — captions (SRT/VTT, pasted text timing, Whisper)
@@ -21,14 +22,16 @@
 - Auth: App passwords stored in localStorage (opt-in)
 
 ### Current State
-**Working:** 13 templates (4 music, 6 visualizer, 3 podcast) in 1:1 / 4:5 / 9:16, live preview, clip selection + "find the best part", captions (import / paste-and-time / Whisper), WebCodecs export, posting with generated alt text. Editor works without login; Bluesky connect is only needed to post.
+**Working:** 15 templates (4 music, 8 visualizer, 3 podcast) in 1:1 / 4:5 / 9:16, live preview, clip selection + "find the best part", captions (import / paste-and-time / Whisper), WebCodecs export, posting with generated alt text. Editor works without login; Bluesky connect is only needed to post.
 
 **Next priorities:** OAuth instead of app passwords, Bluesky video-service upload with processing status, more templates, user testing with real tracks and episodes.
 
 ## Important Rules
 
-- **NEVER commit changes unless explicitly asked** - Always let the user test first before committing
-- Only create git commits when the user specifically requests it
+- **Session branches (`claude/...`): commit and push without asking.** Cloud containers
+  get replaced and uncommitted work is lost; a session branch is easy to roll back.
+- **Working straight on `main`:** ask before each push whether this set of changes
+  should go out (solo project for now, so this mode may be used).
 - **NEVER proactively create documentation files** unless explicitly requested
 
 ## Current Focus
@@ -52,7 +55,9 @@ risks noted earlier for this setup are resolved; keep it that way:
 ## Visualization R&D
 
 `viz-dev.html` (open via the dev server at `/viz-dev.html`) is a standalone
-harness for exploring audio-reactive models with live sliders: Flow Field,
-Physarum v2, Metaballs, Radial Burst, Raindrops, plus a tempo/phase beat
-tracker. Winners get ported into `src/render/` as templates, which must be
-deterministic per frame (seeded RNG, warm-up) so preview == export.
+harness for exploring audio-reactive models with live sliders: Physarum v2
+and Metaballs (still experiments), plus Flow Field and Raindrops (now ported
+to `src/render/visualizers.ts`) and a live tempo/phase beat tracker. Winners
+get ported into `src/render/` as templates, which must be deterministic per
+frame (seeded RNG, fixed lifetimes, warm-up) so preview == export. The app's
+beat grid is computed offline in `src/utils/beatTrack.ts`.

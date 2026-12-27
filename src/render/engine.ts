@@ -43,11 +43,18 @@ export class Engine {
   private driveArr = new Float32Array(0);
   private beatArr = new Int32Array(0);
   private mem: [HTMLCanvasElement, HTMLCanvasElement] | null = null;
+  private sim: Record<string, any> = {};
   private memKey = '';
   private lastState: FrameState | null = null;
   private scopeBuf = new Float32Array(0);
 
-  constructor(private features: FrameFeatures, private cfg: SceneConfig) {
+  /**
+   * @param exact  true (export): every frame is reproduced exactly, however it
+   *   was reached. false (live preview, thumbnails): when frames are dropped or
+   *   the user seeks, expensive fx() simulation is skipped or shortened so the
+   *   UI stays responsive; the picture converges within about a second.
+   */
+  constructor(private features: FrameFeatures, private cfg: SceneConfig, private exact = true) {
     this.resetState();
     this.computeClocks();
   }
@@ -211,15 +218,31 @@ export class Engine {
   }
 
   private clearMemory() {
+    this.sim = {};
     if (!this.mem) return;
     for (const c of this.mem) {
       const g = c.getContext('2d')!;
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.globalAlpha = 1;
       g.globalCompositeOperation = 'source-over';
-      g.fillStyle = '#000';
-      g.fillRect(0, 0, c.width, c.height);
+      g.clearRect(0, 0, c.width, c.height);
     }
+  }
+
+  /** Absolute beat position (index + phase) of a source frame, or null without a grid. */
+  private beatPos(src: number): { pos: number; idx: number; phase: number; period: number } | null {
+    const grid = this.features.beatGrid, bi = this.features.beatIndex;
+    if (!grid || !bi || grid.beats.length < 2) return null;
+    const t = src / this.features.fps;
+    const period = 60 / grid.bpm;
+    const i = bi[src];
+    if (i < 0) {
+      const ph = (t - grid.beats[0]) / period; // before the first beat: extrapolate
+      return { pos: ph, idx: Math.floor(ph), phase: ph - Math.floor(ph), period };
+    }
+    const b0 = grid.beats[i], b1 = i + 1 < grid.beats.length ? grid.beats[i + 1] : b0 + period;
+    const phase = Math.min(0.9999, Math.max(0, (t - b0) / Math.max(1e-3, b1 - b0)));
+    return { pos: i + phase, idx: i, phase, period: b1 - b0 };
   }
 
   /** Trigger-aligned, auto-gained waveform snapshot for oscilloscope templates. */
@@ -275,6 +298,26 @@ export class Engine {
     for (let i = 0; i < bands.length; i++) level += bands[i];
     level /= bands.length;
     const fc = this.features.frameCount;
+    const kicks = src >= f0 ? this.beatArr[src] - this.beatArr[f0] : this.beatArr[src] + (this.beatArr[fc - 1] - this.beatArr[f0]);
+    const grid = this.features.beatGrid;
+    const bp = this.beatPos(src), bp0 = this.beatPos(f0);
+    const conf = bp && bp0 ? grid!.confidence : 0;
+    let beatInfo: Pick<FrameState, 'beat' | 'beatPhase' | 'beatInBar' | 'beatPulse' | 'beatConf' | 'bpm'>;
+    if (bp && bp0) {
+      const beat = bp.pos - Math.floor(bp0.pos);
+      const gridPulse = Math.exp(-bp.phase * bp.period * 9); // ~110ms decay, locked to the grid
+      beatInfo = {
+        beat: beat < 0 ? beat + (fc / this.features.fps) / bp.period : beat, // demo loop wrap
+        beatPhase: bp.phase,
+        beatInBar: (((bp.idx - grid!.downbeat) % 4) + 4) % 4,
+        beatPulse: conf * gridPulse + (1 - conf) * this.pulse,
+        beatConf: conf,
+        bpm: grid!.bpm,
+      };
+    } else {
+      // No grid: count kicks, use the kick envelope as the phase
+      beatInfo = { beat: kicks + Math.min(0.999, 1 - this.pulse), beatPhase: Math.min(0.999, 1 - this.pulse), beatInBar: kicks % 4, beatPulse: this.pulse, beatConf: 0, bpm: 0 };
+    }
     return {
       t,
       time,
@@ -290,7 +333,8 @@ export class Engine {
       title: this.cfg.title,
       subtitle: this.cfg.subtitle,
       drive: src >= f0 ? this.driveArr[src] - this.driveArr[f0] : this.driveArr[src] + (this.driveArr[fc - 1] - this.driveArr[f0]),
-      beats: src >= f0 ? this.beatArr[src] - this.beatArr[f0] : this.beatArr[src] + (this.beatArr[fc - 1] - this.beatArr[f0]),
+      kicks,
+      ...beatInfo,
       history: (ago: number) => this.features.bands[Math.max(0, src - Math.max(0, Math.round(ago)))],
       scope: (n: number, ms = 40, lowpassHz = 0) => this.scope(src, n, ms, lowpassHz),
       memory: this.mem ? this.mem[0] : null,
@@ -307,7 +351,7 @@ export class Engine {
       const [front, back] = this.mem;
       const g = back.getContext('2d')!;
       g.save();
-      tpl.fx(new Kit(g, this.cfg.width, this.cfg.height, this.cfg.accent, this.cfg.art, this.blurred, this.cfg.title), state, front);
+      tpl.fx(new Kit(g, this.cfg.width, this.cfg.height, this.cfg.accent, this.cfg.art, this.blurred, this.cfg.title), state, front, this.sim);
       g.restore();
       this.mem = [back, front];
       state.memory = back;
@@ -325,15 +369,22 @@ export class Engine {
     if (frame === this.lastFrame && this.lastState && (hadMem || !mem)) {
       state = this.lastState; // repaint the same frame without advancing state
     } else if (frame > this.lastFrame && frame - this.lastFrame <= CATCHUP_FRAMES && (hadMem || !mem)) {
-      for (let f = this.lastFrame + 1; f < frame; f++) this.advance(f);
+      for (let f = this.lastFrame + 1; f < frame; f++) {
+        if (this.exact || !mem) this.advance(f);
+        else this.step(f); // preview: keep smoothing in step, skip the costly simulation
+      }
       state = this.advance(frame);
     } else {
       // Seeking: rebuild smoothing (and feedback) state from the frames just
       // before, so a seek shows the same image the sequential export produces.
       this.resetState();
       this.clearMemory();
-      const warm = mem ? FX_WARMUP_FRAMES : WARMUP_FRAMES;
-      for (let f = Math.max(0, frame - warm); f < frame; f++) this.advance(f);
+      const warm = mem ? (this.cfg.template.warmup ?? FX_WARMUP_FRAMES) : WARMUP_FRAMES;
+      const simFrames = this.exact || !mem ? warm : Math.min(warm, 12);
+      for (let f = Math.max(0, frame - Math.max(warm, WARMUP_FRAMES)); f < frame; f++) {
+        if (frame - f <= simFrames) this.advance(f);
+        else this.step(f);
+      }
       state = this.advance(frame);
     }
     this.lastFrame = frame;

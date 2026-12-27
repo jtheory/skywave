@@ -12,6 +12,8 @@
  *  - kick:   low-frequency onset strength (0-1), spikes on kicks/bass hits
  */
 
+import { trackBeats, type BeatGrid } from './beatTrack';
+
 export interface FrameFeatures {
   bands: Float32Array[];
   rms: Float32Array;
@@ -19,6 +21,10 @@ export interface FrameFeatures {
   kick: Float32Array;
   frameCount: number;
   fps: number;
+  /** Beat grid (music only; null for long files or when nothing was found). */
+  beatGrid?: BeatGrid | null;
+  /** Per frame: index into beatGrid.beats of the last beat at or before it (-1 before the first). */
+  beatIndex?: Int32Array;
   /** Raw mono-ish samples (a reference to the decoded audio, not a copy) for scopes. */
   samples?: Float32Array;
   sampleRate?: number;
@@ -161,13 +167,31 @@ export function extractFrameFeatures(
     for (let f = 0; f < frameCount; f++) bands[f][b] = Math.min(1, Math.max(0, (bands[f][b] - lo) / range));
   }
 
-  return { bands, rms, onset, kick, frameCount, fps, duration: buffer.duration, samples: buffer.getChannelData(0), sampleRate: sr };
+  // Beat grid: skip very long files (podcasts), where it's slow and meaningless
+  const beatGrid = buffer.duration <= 20 * 60 ? trackBeats(mono, sr) : null;
+  return {
+    bands, rms, onset, kick, frameCount, fps, duration: buffer.duration,
+    beatGrid, beatIndex: beatGrid ? beatIndexPerFrame(beatGrid, frameCount, fps) : undefined,
+    samples: buffer.getChannelData(0), sampleRate: sr,
+  };
 }
 
 /**
  * Fast-attack / slow-release envelope follower. Makes bars jump on hits and
  * fall smoothly, which reads as "musical" rather than jittery.
  */
+/** For each frame, the index of the most recent beat (-1 before the first beat). */
+export function beatIndexPerFrame(grid: BeatGrid, frameCount: number, fps: number): Int32Array {
+  const out = new Int32Array(frameCount);
+  let b = -1;
+  for (let f = 0; f < frameCount; f++) {
+    const t = f / fps;
+    while (b + 1 < grid.beats.length && grid.beats[b + 1] <= t + 1e-6) b++;
+    out[f] = b;
+  }
+  return out;
+}
+
 export class Smoother {
   private values: Float32Array;
   constructor(size: number, private attack = 0.7, private release = 0.12) {
@@ -250,7 +274,9 @@ export function demoFeatures(seconds = 8, fps = 30, bandCount = 32): FrameFeatur
     const chord = 0.18 * (Math.sin(2 * Math.PI * 220 * t) + Math.sin(2 * Math.PI * 277 * t + 1) + Math.sin(2 * Math.PI * 330 * t + 2));
     samples[i] = 0.6 * kickS + bass + chord * (0.5 + 0.5 * Math.sin(t * 0.7));
   }
-  return { bands, rms, onset, kick, frameCount, fps, duration: seconds, samples, sampleRate };
+  const beatGrid: BeatGrid = { bpm: 120, beats: Float64Array.from({ length: seconds * 2 }, (_, i) => i / 2), downbeat: 0, confidence: 1 };
+  return { bands, rms, onset, kick, frameCount, fps, duration: seconds, samples, sampleRate,
+    beatGrid, beatIndex: beatIndexPerFrame(beatGrid, frameCount, fps) };
 }
 
 /** Decode an audio file to an AudioBuffer. */

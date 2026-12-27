@@ -37,7 +37,22 @@ export interface FrameState {
   /** Music-driven clock: advances faster when the track is loud and on kicks. Deterministic per frame. */
   drive: number;
   /** Number of kicks since the clip started. */
-  beats: number;
+  kicks: number;
+  /**
+   * Beat-grid position since the clip start: integer part counts beats, the
+   * fraction is the phase within the beat. Falls back to a kick-driven count
+   * when the track has no reliable beat (see beatConf).
+   */
+  beat: number;
+  /** 0-1 position within the current beat. */
+  beatPhase: number;
+  /** 0-3 position in a 4/4 bar (0 = downbeat). */
+  beatInBar: number;
+  /** Grid-locked pulse 0-1 (blended with the kick pulse by beatConf). */
+  beatPulse: number;
+  /** 0-1: how much to trust the beat grid (0 for rubato, speech, ambient). */
+  beatConf: number;
+  bpm: number;
   /** Raw (unsmoothed) band levels `ago` frames before this one. */
   history(ago: number): Float32Array;
   /** n waveform samples around this frame, trigger-aligned, auto-gained to roughly -1..1; optional low-pass for smooth curves. */
@@ -60,7 +75,13 @@ export interface Template {
    * template's memory buffer; `prev` holds the previous frame's buffer.
    * Must depend only on (prev, s) so preview and export match.
    */
-  fx?(k: Kit, s: FrameState, prev: HTMLCanvasElement): void;
+  fx?(k: Kit, s: FrameState, prev: HTMLCanvasElement, sim: Record<string, any>): void;
+  /**
+   * Frames of history fx() needs before a frame is exact (default 60). The
+   * `sim` object is cleared at the start of each warm-up, so anything kept in
+   * it must be rebuilt deterministically within this many frames.
+   */
+  warmup?: number;
 }
 
 export const TEMPLATES: Template[] = [

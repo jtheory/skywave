@@ -922,69 +922,6 @@ const Metaballs = {
   },
 };
 
-/* ---- Model D: Radial spectrum-burst -------------------------------------- */
-const RadialBurst = {
-  name: 'Radial Burst',
-  params: {
-    innerRadius: { type: 'range', min: 10, max: 120, value: 40, step: 1, label: 'Inner radius', tip: 'Radius of the calm center; petals grow outward from here.' },
-    maxLength:   { type: 'range', min: 40, max: 260, value: 150, step: 5, label: 'Max length', tip: 'Maximum petal/spoke length at full band energy.' },
-    rotation:    { type: 'range', min: 0, max: 2, value: 0.4, step: 0.05, label: 'Rotation', tip: 'Base rotation speed; drop spins it faster.' },
-    fade:        { type: 'range', min: 0.05, max: 0.6, value: 0.25, step: 0.01, label: 'Trail fade', tip: 'How fast the previous frame fades — leaves motion-blur arcs.' },
-    hueBass:     { type: 'range', min: 0, max: 360, value: 280, step: 1, label: 'Hue bass', tip: 'Color of inner (bass) sectors.' },
-    hueTreble:   { type: 'range', min: 0, max: 360, value: 180, step: 1, label: 'Hue treble', tip: 'Color of outer (treble) spokes.' },
-  },
-  _layer: null, _rings: null, _angle: 0,
-  init() { this._layer = makeLayer(); this._rings = []; this._angle = 0; },
-  step(frame, f, params, outCtx) {
-    const lc = this._layer.ctx;
-    lc.globalCompositeOperation = 'destination-out';
-    lc.globalAlpha = params.fade;
-    lc.fillStyle = '#000';
-    lc.fillRect(0, 0, W, H);
-    lc.globalCompositeOperation = 'lighter';
-    lc.globalAlpha = 1;
-
-    const cx = W / 2, cy = H / 2;
-    this._angle += (params.rotation + f.drop * 2) * 0.02;
-    const inner = params.innerRadius * SC;
-    const maxLen = params.maxLength * SC * (1 + f.drop * 0.8);
-
-    // Spawn shockwave ring on global beat
-    if (f.beat) this._rings.push({ r: inner, life: 1, strength: f.beatStrength });
-    lc.lineWidth = 2 * SC;
-    for (let i = this._rings.length - 1; i >= 0; i--) {
-      const ring = this._rings[i];
-      ring.r += (6 + ring.strength * 10) * SC;
-      ring.life -= 0.04;
-      if (ring.life <= 0 || ring.r > Math.max(W, H)) { this._rings.splice(i, 1); continue; }
-      lc.strokeStyle = `hsla(${(params.hueTreble) % 360}, 90%, 70%, ${ring.life * 0.6})`;
-      lc.beginPath(); lc.arc(cx, cy, ring.r, 0, TWO_PI); lc.stroke();
-    }
-
-    // Petals/spokes per band
-    const sectors = NUM_BANDS;
-    for (let b = 0; b < sectors; b++) {
-      const e = f.bands[b];
-      const a0 = this._angle + (b / sectors) * TWO_PI;
-      const len = inner + e * maxLen;
-      const hue = lerp(params.hueBass, params.hueTreble, b / (sectors - 1));
-      const beatBoost = f.bandBeat[b] ? 1.6 : 1;
-      // bass (low b) = thick rounded petals; treble (high b) = thin spiky spokes
-      const isBass = b < 3;
-      const width = (isBass ? (10 + e * 22) : (2 + e * 4)) * SC * beatBoost;
-      const light = 50 + e * 35 + (f.bandBeat[b] ? 20 : 0);
-      lc.strokeStyle = `hsl(${((hue % 360) + 360) % 360}, 90%, ${clamp(light, 0, 95)}%)`;
-      lc.lineWidth = width;
-      lc.lineCap = isBass ? 'round' : 'butt';
-      const x1 = cx + Math.cos(a0) * inner, y1 = cy + Math.sin(a0) * inner;
-      const x2 = cx + Math.cos(a0) * len, y2 = cy + Math.sin(a0) * len;
-      lc.beginPath(); lc.moveTo(x1, y1); lc.lineTo(x2, y2); lc.stroke();
-    }
-    lc.globalCompositeOperation = 'source-over';
-    outCtx.drawImage(this._layer.canvas, 0, 0);
-  },
-};
-
 /* ---- Model E: Raindrops / sparks ----------------------------------------
  * A field of drops drifting downward. Near-invisible when the music is quiet;
  * as energy ramps up they sparkle, pulse, and shift color to the beat.
@@ -1126,7 +1063,7 @@ function hslToRgb(h, s, l) {
   return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
 }
 
-const MODELS = [FlowField, Physarum, Metaballs, RadialBurst, Raindrops];
+const MODELS = [FlowField, Physarum, Metaballs, Raindrops];
 let activeModel = MODELS[0];
 
 /* ---------------------------------------------------------------------------

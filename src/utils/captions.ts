@@ -57,23 +57,41 @@ export function parseSubtitles(src: string): Cue[] {
 
 /** Group timed words (e.g. from Whisper) into short, readable cues. */
 export function wordsToCues(words: Word[]): Cue[] {
-  const cues: Cue[] = [];
+  // 1. Split into phrases: always at sentence ends and pauses, at clause
+  //    punctuation (, ; : —) once a phrase has a few words, and at the
+  //    word/time limits as a last resort.
+  const groups: Word[][] = [];
   let cur: Word[] = [];
-  const flush = () => {
-    if (!cur.length) return;
-    cues.push({ start: cur[0].start, end: cur[cur.length - 1].end, text: cur.map((w) => w.text).join(' '), words: cur });
-    cur = [];
-  };
+  const flush = () => { if (cur.length) groups.push(cur); cur = []; };
   for (const w of words) {
     const gap = cur.length ? w.start - cur[cur.length - 1].end : 0;
     const tooLong = cur.length && w.end - cur[0].start > MAX_CUE_SECONDS;
     if (cur.length >= MAX_WORDS_PER_CUE || tooLong || gap > 0.7) flush();
     cur.push(w);
-    // Always break after sentence-ending punctuation so a new sentence starts a new cue
     if (/[.?!…]["”')]*$/.test(w.text)) flush();
+    else if (cur.length >= 3 && /[,;:—–]["”')]*$|^[-—–]$/.test(w.text)) flush();
   }
   flush();
-  return cues;
+  // 2. Fold orphans (one or two words, under ~0.8s) into a neighbour when
+  //    the result still fits, so nothing flashes up on its own.
+  const dur = (g: Word[]) => g[g.length - 1].end - g[0].start;
+  const fits = (a: Word[], b: Word[]) => a.length + b.length <= MAX_WORDS_PER_CUE + 2 && b[b.length - 1].end - a[0].start <= MAX_CUE_SECONDS + 1;
+  for (let i = 0; i < groups.length; i++) {
+    const g = groups[i];
+    if (g.length > 2 || dur(g) > 0.8) continue;
+    const prev = groups[i - 1], next = groups[i + 1];
+    const gapPrev = prev ? g[0].start - prev[prev.length - 1].end : Infinity;
+    const gapNext = next ? next[0].start - g[g.length - 1].end : Infinity;
+    const endsSentence = /[.?!…]["”')]*$/.test(g[g.length - 1].text);
+    // Attach to whichever side it belongs with: the previous phrase if it
+    // finishes a sentence or sits closer to it, otherwise the next one.
+    if (prev && gapPrev < 0.7 && (endsSentence || gapPrev <= gapNext) && fits(prev, g)) {
+      groups[i - 1] = prev.concat(g); groups.splice(i, 1); i--;
+    } else if (next && gapNext < 0.7 && !endsSentence && fits(g, next)) {
+      groups[i + 1] = g.concat(next); groups.splice(i, 1); i--;
+    }
+  }
+  return groups.map((g) => ({ start: g[0].start, end: g[g.length - 1].end, text: g.map((w) => w.text).join(' '), words: g }));
 }
 
 /** Silent stretches (>= minSec) within [f0, f1), in frames. */

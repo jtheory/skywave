@@ -92,6 +92,42 @@ function kaleidoSource(k: Kit): CanvasImageSource {
   return c;
 }
 
+
+// Seeded gradient noise (port of the viz-dev.html curl-noise helper, but with
+// a fixed permutation so every render of a frame is identical).
+const Noise = (() => {
+  const perm = new Uint8Array(512);
+  const base = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) base[i] = i;
+  let seed = 9001;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 255; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); const t = base[i]; base[i] = base[j]; base[j] = t; }
+  for (let i = 0; i < 512; i++) perm[i] = base[i & 255];
+  const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+  const grad = (h: number, x: number, y: number) => {
+    const g = h & 7, u = g < 4 ? x : y, w = g < 4 ? y : x;
+    return ((g & 1) ? -u : u) + ((g & 2) ? -2 * w : 2 * w);
+  };
+  return (x: number, y: number) => {
+    const X = Math.floor(x) & 255, Y = Math.floor(y) & 255;
+    x -= Math.floor(x); y -= Math.floor(y);
+    const u = fade(x), w = fade(y);
+    const A = perm[X] + Y, B = perm[X + 1] + Y;
+    return lerp(lerp(grad(perm[A], x, y), grad(perm[B], x - 1, y), u),
+      lerp(grad(perm[A + 1], x, y - 1), grad(perm[B + 1], x - 1, y - 1), u), w);
+  };
+})();
+
+function bandAvg(b: Float32Array, from: number, to: number): number {
+  const a = Math.floor(from * b.length), z = Math.max(a + 1, Math.floor(to * b.length));
+  let sum = 0;
+  for (let i = a; i < z; i++) sum += b[i];
+  return sum / (z - a);
+}
+
+const FLOW_LIFE = 36; // frames a particle lives before respawning
+
 export const VISUALIZERS: Template[] = [
   {
     // The original SkyWave idea, revived: the whole clip as one waveform, a
@@ -104,7 +140,7 @@ export const VISUALIZERS: Template[] = [
     captions: 'optional',
     draw(k, s) {
       const { W, H, u, ctx } = k;
-      if (k.art) k.fullArt(1.04 + 0.015 * s.pulse, 0.6);
+      if (k.art) k.blurredArt(s.beatPulse * 0.2);
       else k.gradient(adjust(k.accent, { l: 0.14 }), '#050507');
       const pad = 72 * u;
       let y = pad + (k.portrait ? 110 * u : 0);
@@ -369,8 +405,9 @@ export const VISUALIZERS: Template[] = [
       const src = kaleidoSource(k);
       const { w, h } = k.size(src);
       const S = Math.min(w, h);
-      // Turns steadily with the music, and clicks round a notch on each kick
-      const rot = s.drive * 0.08 + (s.beats - s.pulse) * wedge * 0.25;
+      // Turns steadily with the music, and clicks round a notch on each beat
+      const notch = Math.floor(s.beat) - 1 + (1 - Math.pow(1 - Math.min(1, s.beatPhase * 4), 3));
+      const rot = s.drive * 0.08 + notch * wedge * 0.25;
       const zoom = (R / (S * 0.4)) * (1 + 0.1 * s.pulse);
       const pan = s.drive * 0.16;
       const ox = w / 2 + Math.cos(pan) * S * 0.08;
@@ -475,6 +512,172 @@ export const VISUALIZERS: Template[] = [
       ctx.fillRect(0, bottom + gap * 2, W, H);
       if (s.hasCaptions) k.captions(s.cue, s.time, W / 2, bottom + 70 * u, { size: 46 * u, weight: 700, maxLines: 2 });
       k.progressBar(s.progress);
+    },
+  },
+  {
+    // Flow Field (from viz-dev.html): thousands of particles riding a curl-noise
+    // current. Loudness sets the speed, bass widens the swirls, treble makes
+    // finer eddies, and each beat sends a ripple through the water.
+    // Deterministic: seeded spawns + fixed lifetimes, so any frame is exact
+    // after `warmup` frames of simulation.
+    id: 'flowfield',
+    name: 'Flow Field',
+    persona: 'visual',
+    blurb: 'Silky currents of light that surge with loudness and ripple on the beat.',
+    aspect: '9:16',
+    captions: 'optional',
+    warmup: FLOW_LIFE + 45,
+    fx(k, s, prev, sim) {
+      const { W, H, ctx: g } = k;
+      const SC = W / 360; // the harness was tuned at 360px wide
+      const count = Math.min(4500, Math.round(3500 * (W * H) / (360 * 640) / 8));
+      if (!sim.ps || sim.count !== count) {
+        sim.ps = new Float32Array(count * 4);
+        sim.birth = new Int32Array(count).fill(-1);
+        sim.count = count;
+      }
+      const ps = sim.ps as Float32Array, birth = sim.birth as Int32Array;
+      const frame = Math.round(s.t * FPS);
+
+      // Trails: previous frame, faded (transparent canvas so it sits on any background)
+      g.clearRect(0, 0, W, H);
+      g.globalAlpha = 0.9 - 0.04 * s.energy;
+      g.drawImage(prev, 0, 0);
+      g.globalAlpha = 1;
+
+      // Raw bands over a fixed 3-frame window (not the smoothed s.bands): the flow
+      // is chaotic, so its inputs must be exactly reproducible after a seek.
+      let bass = 0, treble = 0;
+      for (let a = 0; a < 3; a++) { const h = s.history(a); bass += bandAvg(h, 0, 0.25) / 3; treble += bandAvg(h, 0.6, 1) / 3; }
+      const scale = (2.2 * 0.004 + treble * 0.004) / SC;
+      const speed = (1.2 + s.energy * 3.5) * SC;
+      const drift = s.drive * 0.05;
+      const swirl = 1 + bass * 1.5;
+      // Beat ripple from a point chosen per beat (hashed, so it's repeatable)
+      const bi = Math.floor(s.beat);
+      const rx = W * (0.3 + 0.4 * hash(bi, 11)), ry = H * (0.3 + 0.4 * hash(bi, 12));
+      const ripple = s.beatPulse * 2.5;
+
+      g.globalCompositeOperation = 'lighter';
+      g.lineCap = 'round';
+      g.lineWidth = (0.6 + bass * 1.4) * SC;
+      const hue = hueOf(k.accent) + 50 * (treble - 0.4) + 20 * Math.sin(s.drive * 0.1);
+      g.strokeStyle = hsl(hue, 90, 55 + s.beatPulse * 25, 0.9);
+      g.beginPath();
+      for (let i = 0; i < count; i++) {
+        // Respawn on a fixed schedule, at a seeded position
+        const offset = Math.floor(hash(i, 1) * FLOW_LIFE);
+        const b = Math.floor((frame + offset) / FLOW_LIFE);
+        const o = i * 4;
+        if (birth[i] !== b) {
+          birth[i] = b;
+          ps[o] = hash(i, b * 2 + 7) * W;
+          ps[o + 1] = hash(i, b * 2 + 8) * H;
+          ps[o + 2] = 0; ps[o + 3] = 0;
+          continue; // start drawing next frame
+        }
+        let x = ps[o], y = ps[o + 1], vx = ps[o + 2], vy = ps[o + 3];
+        for (let sub = 0; sub < 2; sub++) { // harness ran at 60fps; we run at 30
+          const e = 1.5 * SC;
+          const n1 = Noise(x * scale + drift, y * scale * swirl);
+          const nx = Noise((x + e) * scale + drift, y * scale * swirl) - n1;
+          const ny = Noise(x * scale + drift, (y + e) * scale * swirl) - n1;
+          let ax = ny, ay = -nx;
+          if (ripple > 0.01) {
+            const dx = (x - rx) / SC, dy = (y - ry) / SC;
+            const kk = ripple * 4000 / (dx * dx + dy * dy + 1) * 0.0006;
+            ax += dx * kk; ay += dy * kk;
+          }
+          vx = vx * 0.82 + ax * speed;
+          vy = vy * 0.82 + ay * speed;
+          const px = x, py = y;
+          x += vx; y += vy;
+          if (x < 0) x += W; else if (x >= W) x -= W;
+          if (y < 0) y += H; else if (y >= H) y -= H;
+          if (Math.abs(x - px) < 40 * SC && Math.abs(y - py) < 40 * SC) { g.moveTo(px, py); g.lineTo(x, y); }
+        }
+        ps[o] = x; ps[o + 1] = y; ps[o + 2] = vx; ps[o + 3] = vy;
+      }
+      g.stroke();
+      g.globalCompositeOperation = 'source-over';
+    },
+    draw(k, s) {
+      const { W, H, ctx } = k;
+      if (k.art) k.blurredArt(s.beatPulse * 0.3);
+      else k.gradient(adjust(k.accent, { l: 0.08 }), '#030306');
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(0, 0, W, H);
+      if (s.memory) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.drawImage(s.memory, 0, 0, W, H);
+        ctx.restore();
+      }
+      footer(k, s, { scrim: true });
+    },
+  },
+  {
+    // Raindrops (from viz-dev.html): an even grid of sparks that steps down one
+    // row per beat and swings left/right on alternate beats, flaring on hits.
+    // Stateless: the grid offset is a function of the beat position.
+    id: 'raindrops',
+    name: 'Raindrops',
+    persona: 'visual',
+    blurb: 'A grid of sparks that steps down one row on every beat.',
+    aspect: '9:16',
+    captions: 'optional',
+    draw(k, s) {
+      const { W, H, ctx } = k;
+      k.solid('#040409');
+      const SC = W / 360;
+      const cols = 4;
+      const colSp = W / cols;
+      const rows = Math.max(2, Math.round(H / colSp));
+      const rowSp = H / rows;
+      const period = rows * rowSp;
+      const snap = 0.3;
+      // Ease after each beat: fraction of the step completed (snap per 60fps frame in the harness)
+      const ease = (ph: number) => 1 - Math.pow(1 - snap, ph * 60 * (60 / Math.max(60, s.bpm || 120)));
+      const bi = Math.floor(s.beat), e = ease(s.beatPhase);
+      const scroll = (bi - 1 + e) * rowSp + s.drive * 6 * SC; // one row per beat + slow drift
+      const sidePrev = bi % 2 === 0 ? 1 : -1, side = -sidePrev;
+      const sway = colSp * 0.33 * (sidePrev + (side - sidePrev) * e);
+      const level = Math.min(1, (bandAvg(s.bands, 0, 0.25) * 0.5 + bandAvg(s.bands, 0.25, 0.6) * 0.4 + bandAvg(s.bands, 0.6, 1) * 0.55) * 1.8);
+      const hueLow = hueOf(k.accent) - 60, hueHot = hueOf(k.accent) + 20;
+      const baseHue = hueLow + (hueHot - hueLow) * Math.min(1, level);
+      const downbeat = s.beatInBar === 0 ? s.beatPulse : 0;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      let i = 0;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++, i++) {
+          const band = i % s.bands.length;
+          let y = ((r + 0.5) * rowSp + scroll) % period;
+          if (y < 0) y += period;
+          const x = (c + 0.5) * colSp + sway;
+          const bandE = s.bands[band];
+          const tw = 0.25 * (0.5 + 0.5 * Math.sin(s.t * 2.4 + i * 0.61803 * TAU));
+          const flash = 0.6 * (s.beatPulse * 0.6 + downbeat * 0.8);
+          const bright = Math.min(1, 0.04 + level * 0.7 + bandE * 0.3 + tw + flash);
+          if (bright < 0.015) continue;
+          const rad = 2.2 * SC * (1 + bandE * 1.5 + flash * 2.5);
+          const hue = baseHue + bandE * 30;
+          // soft halo, spark, glint
+          const halo = ctx.createRadialGradient(x, y, 0, x, y, rad * 4);
+          halo.addColorStop(0, hsl(hue, 95, 60, bright * 0.35));
+          halo.addColorStop(1, hsl(hue, 95, 60, 0));
+          ctx.fillStyle = halo;
+          ctx.fillRect(x - rad * 4, y - rad * 4, rad * 8, rad * 8);
+          ctx.fillStyle = hsl(hue, 95, 45 + bright * 45, bright);
+          ctx.beginPath(); ctx.arc(x, y, rad, 0, TAU); ctx.fill();
+          if (flash > 0.3 || bright > 0.8) {
+            ctx.fillStyle = hsl(hue, 60, 95, bright);
+            ctx.beginPath(); ctx.arc(x, y, rad * 0.4, 0, TAU); ctx.fill();
+          }
+        }
+      }
+      ctx.restore();
+      footer(k, s, { scrim: true });
     },
   },
 ];

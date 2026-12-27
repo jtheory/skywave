@@ -11,7 +11,7 @@ An open-source, static web app that lets musicians and audio creators share thei
 ## Features
 
 - **Templates for musicians and podcasters** — Spotlight, Vinyl, Stage and Poster for tracks; Audiogram, Big Quote and Episode Card for shows
-- **Visualizers** — Winamp-style full-frame visuals: Timeline, Afterglow (feedback tunnel), Oscilloscope, Hyperspace, Kaleidoscope, Ridgeline
+- **Visualizers** — Winamp-style full-frame visuals: Timeline, Afterglow (feedback tunnel), Oscilloscope, Hyperspace, Kaleidoscope, Ridgeline, Flow Field, Raindrops — locked to a beat grid detected from the whole track
 - **Audio-reactive visuals** — bars, rings and ribbons driven by per-frame spectral analysis, so they hit on the beat by construction
 - **Live preview** — what you see while it plays is exactly what gets exported
 - **Captions** — auto-transcribe in the browser (Whisper), import .srt/.vtt, or paste text and let SkyWave time it; burned in word-by-word

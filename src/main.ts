@@ -254,7 +254,7 @@ class SkyWaveApp {
   private setup(): void {
     const canvas = $<HTMLCanvasElement>('preview')
     this.previewCtx = canvas.getContext('2d')!
-    this.engine = new Engine(demoFeatures(), this.sceneConfig())
+    this.engine = new Engine(demoFeatures(), this.sceneConfig(), false)
     this.resizePreview()
 
     this.clipSelector = new ClipSelector($<HTMLCanvasElement>('clip-canvas'), {
@@ -356,7 +356,7 @@ class SkyWaveApp {
       card.prepend(canvas)
       card.addEventListener('click', () => this.selectTemplate(t))
       grid.appendChild(card)
-      this.thumbs.push({ engine: new Engine(this.features ?? demoFeatures(), cfg), ctx: canvas.getContext('2d')!, id: t.id })
+      this.thumbs.push({ engine: new Engine(this.features ?? demoFeatures(), cfg, false), ctx: canvas.getContext('2d')!, id: t.id })
     }
   }
 
