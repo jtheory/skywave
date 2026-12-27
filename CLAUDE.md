@@ -32,3 +32,21 @@
 ## Current Focus
 
 Phase 1 (Branding & Identity) and Phase 2 (Core Polish) — see project_plan.md for full roadmap.
+
+## Unverified before production (in-browser ffmpeg)
+
+Only ever run under the Vite dev server. Check these before the first deploy;
+each one is a failure a sibling project hit with the same setup:
+
+- **UMD core vs. module worker.** `@ffmpeg/ffmpeg` 0.12 starts its worker with
+  `type: "module"`, where the UMD core in `public/ffmpeg/` can't load; there it
+  failed as a bare "failed to import ffmpeg-core.js". The ESM core
+  (`@ffmpeg/core/dist/esm`) fixed it. Find out why UMD works here before
+  trusting a production build to behave the same.
+- **COOP/COEP exist only in `vite.config.ts` `server.headers`.** The production
+  host must send them too, or SharedArrayBuffer is missing and ffmpeg won't load.
+- **Caching of `public/ffmpeg/`.** These files keep their names across builds;
+  if the host serves them `immutable`, a core upgrade never reaches returning
+  users. Use revalidation or a version query string.
+- `ffmpeg-core.worker.js` belongs to the multi-threaded core. The single-threaded
+  `load()` call doesn't use it.
