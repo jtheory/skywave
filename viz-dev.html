@@ -1044,6 +1044,360 @@ const Raindrops = {
   },
 };
 
+/* ---- Model F: Line Art (oscilloscope -> single-line drawing) --------------
+ * A live phase-space oscilloscope (like the app's Oscilloscope template, with
+ * the same "averaging mode" so busy mixes draw a clean loop). On a bass hit
+ * that RECURS (its low-frequency fingerprint matches earlier hits), the line
+ * morphs into a single-stroke drawing for a moment, then dissolves back.
+ * Similar hits map to the same drawing, so a repeating drum becomes a
+ * repeating picture; a new pattern earns a new drawing from the theme.
+ *
+ * Drawings: a small built-in placeholder set by theme, or load your own SVGs
+ * (any paths/shapes; multiple strokes get chained into one line). In the app
+ * this would run off the offline kick/beat grid with seeded choices so
+ * preview == export; here it's live for tuning.
+ * ------------------------------------------------------------------------- */
+const LINE_ART = {
+  creatures: {
+    bird: 'M8 58 C20 50 30 46 40 50 C44 40 52 28 66 22 C62 32 58 42 56 52 C66 48 78 46 92 40 C84 52 70 60 56 62 C50 70 40 74 30 72 C38 68 42 64 44 60 C34 62 20 62 8 58',
+    fish: 'M12 50 C24 34 46 26 66 36 C74 40 80 46 84 50 C92 42 96 38 98 34 C96 44 96 56 98 66 C94 62 90 58 84 50 C78 56 72 62 64 66 C46 74 24 66 12 50 C20 50 26 46 30 44 M30 44 C34 48 34 54 30 56',
+    cat: 'M30 92 C22 80 22 62 32 52 C28 44 28 34 32 24 L38 34 C44 31 52 31 58 34 L64 24 C68 34 68 44 64 52 C74 62 76 80 68 92 C58 96 40 96 30 92 M68 92 C80 92 88 84 86 72 C85 68 82 66 80 68',
+    snail: 'M8 78 C30 78 60 78 84 78 C90 78 94 74 92 70 L88 58 M92 70 L96 58 M84 78 C86 60 78 40 58 36 C38 32 24 48 28 62 C32 74 48 76 56 66 C62 58 58 48 50 46 C42 44 38 52 42 58 C44 62 50 60 50 56',
+  },
+  botanical: {
+    leaf: 'M18 86 C30 74 40 66 50 58 C62 48 74 36 84 16 C60 20 36 32 26 52 C18 68 22 80 34 82 C54 84 74 64 84 16 M50 58 C46 50 44 44 44 36 M40 66 C34 62 30 58 28 52',
+    tulip: 'M50 96 C50 80 50 70 50 58 C40 56 32 46 32 32 C36 36 40 38 44 38 C44 30 46 24 50 18 C54 24 56 30 56 38 C60 38 64 36 68 32 C68 46 60 56 50 58 M50 80 C42 70 32 66 22 66 C26 76 36 82 50 82 M50 74 C58 66 66 62 76 62 C74 72 64 78 50 78',
+    sprout: 'M20 90 C40 88 60 88 80 90 M50 90 C50 76 50 64 48 50 C40 50 28 44 24 30 C36 30 46 38 48 50 M50 62 C52 50 60 40 76 38 C74 52 64 60 50 62',
+    flower: 'M50 94 C50 80 52 66 50 52 C44 54 36 52 34 44 C30 36 38 30 44 34 C40 26 46 18 52 22 C56 16 66 20 62 28 C70 26 74 36 66 40 C72 46 66 54 58 50 C56 56 52 56 50 52 C48 46 52 40 56 42 M50 78 C58 70 66 68 72 70 C66 76 58 78 50 78',
+  },
+  people: {
+    profile: 'M62 94 C60 84 62 76 66 70 C60 70 54 68 52 64 C50 62 52 60 54 58 C50 56 50 54 52 52 C48 50 46 48 48 46 C50 44 50 42 48 40 C44 38 42 36 44 34 C46 30 46 24 44 20 C50 10 66 6 76 14 C88 22 90 40 82 52 C78 60 78 70 80 80',
+    hand: 'M34 96 C34 84 32 74 26 64 C22 58 20 52 24 50 C28 48 32 54 36 60 C36 46 34 32 34 22 C34 16 40 16 40 22 L42 46 C42 32 42 18 44 12 C46 8 50 8 50 14 L50 46 C52 34 54 22 56 16 C58 12 62 12 62 18 L58 48 C62 38 66 30 68 28 C72 26 74 30 72 34 C68 46 66 58 64 68 C62 80 62 88 62 96',
+    eye: 'M10 50 C26 30 74 30 90 50 C74 70 26 70 10 50 M50 34 C40 34 34 42 34 50 C34 60 42 66 50 66 C60 66 66 58 66 50 C66 42 60 34 50 34 M50 44 C46 44 44 48 44 50 C44 54 48 56 50 56 C54 56 56 52 56 50 C56 46 52 44 50 44',
+    lips: 'M20 52 C30 44 40 40 50 46 C60 40 70 44 80 52 C70 54 60 56 50 54 C40 56 30 54 20 52 C30 60 40 66 50 66 C60 66 70 60 80 52',
+  },
+};
+const LINE_ART_THEMES = ['creatures', 'botanical', 'people', 'custom'];
+
+// Sample an SVG (markup or a bare path `d`) into ONE ordered polyline in a
+// unit box centred on 0, with exactly n points evenly spaced by arc length.
+// Separate strokes are chained greedily (nearest endpoint, reversing as
+// needed), joined by straight pen moves — fine for single-line art.
+function svgToStroke(svgOrD, n) {
+  const host = document.createElement('div');
+  host.style.cssText = 'position:absolute;left:-9999px;top:0;width:200px;height:200px;visibility:hidden';
+  host.innerHTML = svgOrD.trim().startsWith('<')
+    ? svgOrD
+    : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="${svgOrD}"/></svg>`;
+  document.body.appendChild(host);
+  const svg = host.querySelector('svg');
+  const strokes = [];
+  try {
+    if (!svg) return null;
+    const root = svg.getScreenCTM().inverse();
+    for (const el of svg.querySelectorAll('path,line,polyline,polygon,circle,ellipse,rect')) {
+      if (!el.getTotalLength) continue;
+      const len = el.getTotalLength();
+      if (!(len > 0)) continue;
+      const m = root.multiply(el.getScreenCTM());
+      const steps = Math.max(8, Math.ceil(len / 0.5));
+      // Split at pen-up jumps inside one path (multiple subpaths)
+      let cur = [], prev = null;
+      for (let i = 0; i <= steps; i++) {
+        const q = el.getPointAtLength((i / steps) * len);
+        const pt = { x: m.a * q.x + m.c * q.y + m.e, y: m.b * q.x + m.d * q.y + m.f };
+        if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) > (len / steps) * 4) { if (cur.length > 1) strokes.push(cur); cur = []; }
+        cur.push(pt); prev = pt;
+      }
+      if (cur.length > 1) strokes.push(cur);
+    }
+  } finally { host.remove(); }
+  if (!strokes.length) return null;
+  // Greedy chaining, starting from the leftmost stroke end
+  const left = strokes.reduce((a, s, i) => Math.min(s[0].x, s[s.length - 1].x) < a.x ? { x: Math.min(s[0].x, s[s.length - 1].x), i } : a, { x: Infinity, i: 0 });
+  let chain = strokes.splice(left.i, 1)[0];
+  if (chain[chain.length - 1].x < chain[0].x) chain.reverse();
+  while (strokes.length) {
+    const end = chain[chain.length - 1];
+    let best = 0, bestD = Infinity, rev = false;
+    strokes.forEach((s, i) => {
+      const d0 = Math.hypot(s[0].x - end.x, s[0].y - end.y), d1 = Math.hypot(s[s.length - 1].x - end.x, s[s.length - 1].y - end.y);
+      if (d0 < bestD) { bestD = d0; best = i; rev = false; }
+      if (d1 < bestD) { bestD = d1; best = i; rev = true; }
+    });
+    const s = strokes.splice(best, 1)[0];
+    chain = chain.concat(rev ? s.reverse() : s);
+  }
+  // Normalise to a unit box centred on 0 (aspect kept)
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const q of chain) { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); }
+  const sc = 1 / Math.max(x1 - x0, y1 - y0, 1e-6), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  // Resample by arc length
+  const cum = [0];
+  for (let i = 1; i < chain.length; i++) cum.push(cum[i - 1] + Math.hypot(chain[i].x - chain[i - 1].x, chain[i].y - chain[i - 1].y));
+  const total = cum[cum.length - 1], out = new Float32Array(n * 2);
+  let j = 0;
+  for (let i = 0; i < n; i++) {
+    const t = (i / (n - 1)) * total;
+    while (j < cum.length - 2 && cum[j + 1] < t) j++;
+    const f = cum[j + 1] > cum[j] ? (t - cum[j]) / (cum[j + 1] - cum[j]) : 0;
+    out[i * 2] = (lerp(chain[j].x, chain[j + 1].x, f) - cx) * sc;
+    out[i * 2 + 1] = (lerp(chain[j].y, chain[j + 1].y, f) - cy) * sc;
+  }
+  return out;
+}
+
+// Small deterministic hash -> [0,1)
+function hash01(n) { let x = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b); x ^= x >>> 13; x = Math.imul(x, 0xc2b2ae35); x ^= x >>> 16; return (x >>> 0) / 4294967296; }
+
+const LineArt = {
+  name: 'Line Art (scope → drawing)',
+  params: {
+    theme:      { type: 'select', options: LINE_ART_THEMES, value: 'creatures', label: 'Theme', tip: 'Which drawing set similar hits are mapped to. "custom" uses SVGs you load below.', reinit: true },
+    svgFiles:   { type: 'file', accept: '.svg,image/svg+xml', multiple: true, label: 'Load SVGs (custom)', tip: 'Load your own line drawings. Any paths/shapes work; separate strokes are chained into one line. Switches the theme to custom.' },
+    reveal:     { type: 'button', label: 'Reveal now', tip: 'Force a drawing on the next frame (for tuning the morph without waiting for a hit).' },
+    style:      { type: 'select', options: ['blend', 'trace'], value: 'blend', label: 'Morph style', tip: 'blend = the whole line flies into the drawing. trace = a pen runs along the stroke, drawing the picture as it goes.' },
+    matchSim:   { type: 'range', min: 0.5, max: 0.98, value: 0.75, step: 0.01, label: 'Same-hit match', tip: 'How similar (cosine of the spectral change the hit added) two hits must be to count as "the same drum". Higher = stricter, more distinct groups.' },
+    repeats:    { type: 'range', min: 1, max: 8, value: 3, step: 1, label: 'Repeats before reveal', tip: 'A hit group must recur this many times before its hits can show a drawing — the motif emerges from repetition.' },
+    chance:     { type: 'range', min: 0, max: 1, value: 0.35, step: 0.05, label: 'Chance per hit', tip: 'Fraction of eligible hits that reveal (deterministic per group/hit count, so it feels random but is repeatable).' },
+    minGap:     { type: 'range', min: 0, max: 8, value: 2, step: 0.25, label: 'Min gap (s)', tip: 'Minimum time between reveals so it stays a surprise rather than a slideshow.' },
+    attack:     { type: 'range', min: 10, max: 400, value: 70, step: 10, label: 'Attack (ms)', tip: 'Time to snap into the drawing (rides the drum transient).' },
+    hold:       { type: 'range', min: 0, max: 1000, value: 260, step: 10, label: 'Hold (ms)', tip: 'How long the drawing holds.' },
+    release:    { type: 'range', min: 50, max: 1500, value: 420, step: 10, label: 'Release (ms)', tip: 'Time to dissolve back into the waveform (rides the decay).' },
+    wobble:     { type: 'range', min: 0, max: 1, value: 0.25, step: 0.05, label: 'Live wobble', tip: 'How much the live waveform keeps shaking the drawing while it holds.' },
+    size:       { type: 'range', min: 0.3, max: 1, value: 0.72, step: 0.02, label: 'Drawing size', tip: 'Drawing size as a fraction of the canvas width.' },
+    averaging:  { type: 'range', min: 0, max: 1, value: 1, step: 0.05, label: 'Scope averaging', tip: 'Same as the app Oscilloscope: averages pitch cycles on busy (non-periodic) passages so the scope draws a clean loop. 0 = raw trace.' },
+    lowpass:    { type: 'range', min: 80, max: 1200, value: 320, step: 10, label: 'Scope low-pass (Hz)', tip: 'Smooths the scope trace.' },
+    persistence:{ type: 'range', min: 0, max: 0.95, value: 0.7, step: 0.01, label: 'Phosphor', tip: 'Trail persistence per frame.' },
+    hue:        { type: 'range', min: 0, max: 360, value: 262, step: 1, label: 'Hue', tip: 'Line color.' },
+    debug:      { type: 'checkbox', value: true, label: 'Show hit groups', tip: 'Overlay the detected hit groups (count, assigned drawing) and the last match score.' },
+  },
+  N: 900,
+  _custom: [],
+  init(canvasEl, _ctx, params) {
+    this._layer = makeLayer();
+    if (this._an) { try { Audio.analyser.disconnect(this._an); } catch (e) {} }
+    this._an = null;
+    if (Audio.ctx && Audio.analyser) {
+      this._an = Audio.ctx.createAnalyser();
+      this._an.fftSize = 16384; // ~370ms of time-domain audio for the scope
+      Audio.analyser.connect(this._an);
+      this._td = new Float32Array(this._an.fftSize);
+    }
+    this._groups = [];
+    this._hits = 0;
+    this._lastHit = -1e9;
+    this._lastReveal = -1e9;
+    this._morph = null; // { t0, pts, group }
+    this._lastSim = 0;
+    this._loadTheme(params.theme);
+  },
+  _loadTheme(theme) {
+    this._theme = theme;
+    if (theme === 'custom') { this._drawings = this._custom; return; }
+    const set = LINE_ART[theme] || LINE_ART.creatures;
+    this._drawings = Object.entries(set).map(([name, d]) => ({ name, pts: svgToStroke(d, this.N) })).filter(x => x.pts);
+  },
+  async loadFiles(files) {
+    const loaded = [];
+    for (const f of files) {
+      const pts = svgToStroke(await f.text(), this.N);
+      if (pts) loaded.push({ name: f.name.replace(/\.svg$/i, ''), pts });
+    }
+    if (!loaded.length) { alert('No drawable shapes found in those SVGs'); return; }
+    this._custom = loaded;
+    document.getElementById(paramDomId('theme')).value = 'custom';
+    this._loadTheme('custom');
+    this._groups.forEach((g) => { g.drawing = g.id % loaded.length; });
+  },
+
+  // Live scope: low-passed, trigger-aligned, with optional sync averaging.
+  _scope(params) {
+    const N = this.N, out = new Float32Array(N + 30);
+    if (!this._an) return out;
+    const sr = Audio.sampleRate, td = this._td;
+    this._an.getFloatTimeDomainData(td);
+    // Low-pass (two one-pole passes) over the whole buffer
+    const a = 1 - Math.exp((-2 * Math.PI * params.lowpass) / sr);
+    let y1 = 0, y2 = 0;
+    const y = new Float32Array(td.length);
+    for (let i = 0; i < td.length; i++) { y1 += a * (td[i] - y1); y2 += a * (y1 - y2); y[i] = y2; }
+    // Analysis region: the most recent ~280ms (after the filter has settled)
+    const win = Math.round(sr * 0.048), span = Math.round(sr * 0.16), maxLag = Math.round(sr / 45);
+    let start = td.length - (span + maxLag + win) - 2;
+    for (let i = start; i < start + win; i++) if (y[i] <= 0 && y[i + 1] > 0) { start = i; break; }
+    const at = (t) => { const i = Math.floor(t), f = t - i; return y[start + i] + (y[start + i + 1] - y[start + i]) * f; };
+    // Dominant period by normalised autocorrelation (decimated)
+    let w = 0, period = 0;
+    if (params.averaging > 0) {
+      const dec = Math.max(1, Math.round(sr / 5500)), W = Math.floor(span / dec);
+      const lo = Math.max(2, Math.floor(sr / 400 / dec)), hi = Math.floor(maxLag / dec);
+      let e0 = 0; for (let i = 0; i < W; i++) e0 += y[start + i * dec] ** 2;
+      const acf = new Float32Array(hi + 2);
+      for (let l = lo - 1; l <= hi + 1; l++) {
+        let c = 0, el = 0;
+        for (let i = 0; i < W; i++) { const v = y[start + (i + l) * dec]; c += y[start + i * dec] * v; el += v * v; }
+        acf[l] = e0 > 1e-12 && el > 1e-12 ? c / Math.sqrt(e0 * el) : 0;
+      }
+      let best = 0, bl = 0;
+      for (let l = lo; l <= hi; l++) if (acf[l] > best && acf[l] >= acf[l - 1] && acf[l] >= acf[l + 1]) { best = acf[l]; bl = l; }
+      if (bl) {
+        const d = acf[bl - 1] - 2 * acf[bl] + acf[bl + 1];
+        period = (bl + (d < 0 ? clamp((0.5 * (acf[bl - 1] - acf[bl + 1])) / d, -0.5, 0.5) : 0)) * dec;
+        const x = clamp((0.92 - best) / (0.92 - 0.6), 0, 1);
+        w = params.averaging * x * x * (3 - 2 * x);
+      }
+    }
+    const P = Math.ceil(period), K = period ? Math.max(1, Math.floor(span / period)) : 0;
+    let cyc = null;
+    if (w > 0 && P > 1) {
+      cyc = new Float32Array(P);
+      for (let j = 0; j < P; j++) { let s = 0; for (let k = 0; k < K; k++) s += at((j / P) * period + k * period); cyc[j] = s / K; }
+    }
+    let peak = 0;
+    for (let i = 0; i < out.length; i++) {
+      const t = (i / N) * win;
+      let v = at(t);
+      if (cyc) { const u = ((t % period) / period) * P, k = Math.floor(u), f = u - k; v = (1 - w) * v + w * (cyc[k % P] + (cyc[(k + 1) % P] - cyc[k % P]) * f); }
+      out[i] = v; peak = Math.max(peak, Math.abs(v));
+    }
+    const g = (0.55 + 0.45 * clamp(this._lvl || 0, 0, 1)) / Math.max(0.02, peak);
+    for (let i = 0; i < out.length; i++) out[i] *= g;
+    this._mix = w;
+    return out;
+  },
+
+  // Fingerprint of a hit: what the hit ADDED to the spectrum (positive change
+  // vs. ~2 frames earlier), pooled into 24 log-spaced bands from 30Hz to 8kHz.
+  // The steady bass/pad cancels out, so kicks, snares and toms separate even
+  // in a dense mix; pooling keeps it stable from one hit to the next.
+  _bands(fd) {
+    const binHz = Audio.sampleRate / Audio.analyser.fftSize, NB = 24, out = new Float32Array(NB);
+    for (let k = 0; k < NB; k++) {
+      const lo = Math.max(1, Math.floor(30 * Math.pow(8000 / 30, k / NB) / binHz));
+      const hi = Math.max(lo + 1, Math.floor(30 * Math.pow(8000 / 30, (k + 1) / NB) / binHz));
+      let sum = 0; for (let i = lo; i < hi && i < fd.length; i++) sum += fd[i];
+      out[k] = sum / (hi - lo) / 255;
+    }
+    return out;
+  },
+  _fingerprint() {
+    const cur = this._bands(Audio.freqData), old = (this._hist && this._hist[0]) || cur;
+    const v = new Float32Array(cur.length);
+    let n = 0;
+    for (let k = 0; k < v.length; k++) { v[k] = Math.sqrt(Math.max(0, cur[k] - old[k])); n += v[k] * v[k]; }
+    n = Math.sqrt(n) || 1;
+    for (let k = 0; k < v.length; k++) v[k] /= n;
+    return v;
+  },
+
+  _onHit(now, params) {
+    const fp = this._fingerprint();
+    let best = null, bestSim = 0;
+    for (const g of this._groups) {
+      let s = 0; for (let i = 0; i < fp.length; i++) s += fp[i] * g.c[i];
+      if (s > bestSim) { bestSim = s; best = g; }
+    }
+    this._lastSim = bestSim;
+    if (!best || bestSim < params.matchSim) {
+      const id = this._nextId = (this._nextId || 0) + 1;
+      best = { id, c: fp, count: 0, last: now, drawing: this._drawings.length ? (id - 1) % this._drawings.length : -1 };
+      this._groups.push(best);
+      if (this._groups.length > 6) this._groups.sort((a, b) => b.last - a.last).pop();
+    } else {
+      for (let i = 0; i < fp.length; i++) best.c[i] = best.c[i] * 0.8 + fp[i] * 0.2; // drift with the mix
+      let n = 0; for (let i = 0; i < fp.length; i++) n += best.c[i] ** 2; n = Math.sqrt(n) || 1;
+      for (let i = 0; i < fp.length; i++) best.c[i] /= n;
+    }
+    best.count++; best.last = now;
+    this._hits++;
+    const eligible = best.count >= params.repeats && best.drawing >= 0 && now - this._lastReveal > params.minGap * 1000 && !this._morph;
+    if (eligible && hash01(best.id * 7919 + best.count) < params.chance) this._startMorph(now, best);
+  },
+  _startMorph(now, group) {
+    const d = this._drawings[group ? group.drawing : (this._hits % Math.max(1, this._drawings.length))];
+    if (!d) return;
+    this._morph = { t0: now, pts: d.pts, name: d.name };
+    this._lastReveal = now;
+  },
+  _envelope(now, params) {
+    if (!this._morph) return 0;
+    const t = now - this._morph.t0;
+    if (t < params.attack) { const x = t / params.attack; return 1 - (1 - x) ** 3; }
+    if (t < params.attack + params.hold) return 1;
+    const r = (t - params.attack - params.hold) / params.release;
+    if (r >= 1) { this._morph = null; return 0; }
+    return 1 - r * r * (3 - 2 * r);
+  },
+
+  step(frame, f, params, outCtx) {
+    const now = performance.now();
+    if (params.theme !== this._theme) this._loadTheme(params.theme);
+    this._lvl = lerp(this._lvl || 0, f.amplitude * 1.6, 0.2);
+    // Bass hit (sub/bass band onset) with a refractory gap
+    if ((f.bandBeat[0] || f.bandBeat[1]) && now - this._lastHit > 120) { this._lastHit = now; this._onHit(now, params); }
+    (this._hist || (this._hist = [])).push(this._bands(Audio.freqData));
+    if (this._hist.length > 3) this._hist.shift();
+    if (this._forceReveal) { this._forceReveal = false; this._startMorph(now, null); }
+
+    const N = this.N, D = 30, wave = this._scope(params);
+    const cx = W / 2, cy = H * 0.46, R = W * 0.3 * (1 + 0.08 * f.beatEnvelope);
+    const m = this._envelope(now, params);
+    const pts = new Float32Array(N * 2);
+    const draw = this._morph && this._morph.pts, sz = W * params.size;
+    for (let i = 0; i < N; i++) {
+      const a = wave[i], b = wave[i + D];
+      let x = cx + (a - b) * R * 1.1, yy = cy - (a + b) * R * 0.5;
+      if (draw && m > 0) {
+        // Drawing point, shaken a little by the live waveform
+        const dx = cx + draw[i * 2] * sz + (a - b) * R * 0.12 * params.wobble;
+        const dy = cy + draw[i * 2 + 1] * sz - (a + b) * R * 0.08 * params.wobble;
+        let k = m;
+        if (params.style === 'trace') {
+          // A pen sweeps along the stroke: points behind it are the drawing
+          const head = m * 1.15, s = i / N;
+          k = clamp((head - s) / 0.15, 0, 1);
+          k = k * k * (3 - 2 * k);
+        }
+        x = lerp(x, dx, k); yy = lerp(yy, dy, k);
+      }
+      pts[i * 2] = x; pts[i * 2 + 1] = yy;
+    }
+
+    const lc = this._layer.ctx;
+    lc.globalCompositeOperation = 'destination-out';
+    lc.fillStyle = `rgba(0,0,0,${1 - params.persistence * (1 - 0.3 * (this._mix || 0)) * (1 - 0.5 * m)})`;
+    lc.fillRect(0, 0, W, H);
+    lc.globalCompositeOperation = 'lighter';
+    lc.lineJoin = 'round'; lc.lineCap = 'round';
+    const trace = () => { lc.beginPath(); for (let i = 0; i < N; i++) { const x = pts[i * 2], y = pts[i * 2 + 1]; i ? lc.lineTo(x, y) : lc.moveTo(x, y); } lc.stroke(); };
+    lc.strokeStyle = `hsla(${params.hue}, 90%, 55%, ${0.22 + 0.2 * f.beatEnvelope + 0.15 * m})`;
+    lc.lineWidth = 6 * SC * (1 + 0.3 * m);
+    trace();
+    lc.strokeStyle = `hsla(${params.hue}, 70%, ${78 + 12 * m}%, 0.9)`;
+    lc.lineWidth = 1.6 * SC;
+    trace();
+    lc.globalCompositeOperation = 'source-over';
+    outCtx.drawImage(this._layer.canvas, 0, 0);
+
+    if (params.debug) {
+      outCtx.save();
+      outCtx.font = `${9 * SC}px monospace`;
+      outCtx.fillStyle = 'rgba(255,255,255,0.75)';
+      let yy = 14 * SC;
+      outCtx.fillText(`hits ${this._hits}  last match ${this._lastSim.toFixed(2)}  avg ${(this._mix || 0).toFixed(2)}`, 8 * SC, yy);
+      for (const g of [...this._groups].sort((a, b) => a.id - b.id)) {
+        yy += 12 * SC;
+        const name = this._drawings[g.drawing] ? this._drawings[g.drawing].name : '—';
+        outCtx.fillStyle = g.count >= params.repeats ? 'rgba(200,180,255,0.9)' : 'rgba(255,255,255,0.45)';
+        outCtx.fillText(`#${g.id} ×${g.count} → ${name}${now - g.last < 150 ? '  ●' : ''}`, 8 * SC, yy);
+      }
+      if (this._morph) { outCtx.fillStyle = 'rgba(200,180,255,0.9)'; outCtx.fillText(`✎ ${this._morph.name}`, 8 * SC, H - 10 * SC); }
+      outCtx.restore();
+    }
+  },
+};
+
 // HSL->RGB helper for metaballs putImageData path
 function hslToRgb(h, s, l) {
   let r, g, b;
@@ -1063,7 +1417,7 @@ function hslToRgb(h, s, l) {
   return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
 }
 
-const MODELS = [FlowField, Physarum, Metaballs, Raindrops];
+const MODELS = [FlowField, Physarum, Metaballs, Raindrops, LineArt];
 let activeModel = MODELS[0];
 
 /* ---------------------------------------------------------------------------
@@ -1100,6 +1454,27 @@ function buildParamPanel(model) {
       input.type = 'color'; input.id = id; input.value = spec.value;
       if (spec.reinit) input.addEventListener('change', maybeReinit);
       label.appendChild(input);
+    } else if (spec.type === 'select') {
+      label.innerHTML = `${spec.label} <span class="info" data-tip="${spec.tip || ''}">&#8505;</span>`;
+      const input = document.createElement('select');
+      input.id = id;
+      for (const o of spec.options) { const opt = document.createElement('option'); opt.value = opt.textContent = o; input.appendChild(opt); }
+      input.value = spec.value;
+      if (spec.reinit) input.addEventListener('change', maybeReinit);
+      label.appendChild(input);
+    } else if (spec.type === 'file') {
+      label.innerHTML = `${spec.label} <span class="info" data-tip="${spec.tip || ''}">&#8505;</span>`;
+      const input = document.createElement('input');
+      input.type = 'file'; input.id = id; input.accept = spec.accept || ''; input.multiple = !!spec.multiple;
+      input.style.maxWidth = '150px';
+      input.addEventListener('change', () => { if (input.files.length && model.loadFiles) model.loadFiles([...input.files]); });
+      label.appendChild(input);
+    } else if (spec.type === 'button') {
+      label.innerHTML = `<span class="info" data-tip="${spec.tip || ''}">&#8505;</span>`;
+      const input = document.createElement('button');
+      input.id = id; input.textContent = spec.label; input.type = 'button';
+      input.addEventListener('click', () => { model._forceReveal = true; });
+      label.prepend(input);
     } else if (spec.type === 'checkbox') {
       label.innerHTML = `${spec.label} <span class="info" data-tip="${spec.tip || ''}">&#8505;</span>`;
       const input = document.createElement('input');
@@ -1118,7 +1493,8 @@ function readParams(model) {
     const el = document.getElementById(paramDomId(key));
     if (!el) { out[key] = spec.value; continue; }
     if (spec.type === 'checkbox') out[key] = el.checked;
-    else if (spec.type === 'color') out[key] = el.value;
+    else if (spec.type === 'file' || spec.type === 'button') continue;
+    else if (spec.type === 'color' || spec.type === 'select') out[key] = el.value;
     else out[key] = parseFloat(el.value);
   }
   return out;
