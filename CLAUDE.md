@@ -30,6 +30,8 @@
 
 - **Session branches (`claude/...`): commit and push without asking.** Cloud containers
   get replaced and uncommitted work is lost; a session branch is easy to roll back.
+- **After a branch's PR merges:** delete that branch and start new work on a fresh
+  branch from `main`; never open a second PR from a reused branch.
 - **Working straight on `main`:** ask before each push whether this set of changes
   should go out (solo project for now, so this mode may be used).
 - **NEVER proactively create documentation files** unless explicitly requested
